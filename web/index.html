@@ -276,10 +276,10 @@ function openViewer(i) {
       .catch(() => pre.textContent = "cannot display this file");
   }
 }
-function closeViewer() {
-  ov.classList.remove("on"); ovbody.innerHTML = "";
-  state.open = null; setHash(state.dir, null);
+function hideViewer() {
+  ov.classList.remove("on"); ovbody.innerHTML = ""; state.open = null;
 }
+function closeViewer() { hideViewer(); setHash(state.dir, null); }
 function step(d) {
   const media = state.filtered.filter(x => !x.is_dir);
   if (!media.length) return;
@@ -322,7 +322,12 @@ function toggleView() {
 }
 $("#view").onclick = toggleView;
 
-window.addEventListener("hashchange", () => { const s = hashState(); load(s.dir).then(() => { if (s.open) { const i = state.filtered.findIndex(x => x.name === s.open); if (i >= 0) openViewer(i); } }); });
+window.addEventListener("hashchange", async () => {
+  const s = hashState();
+  hideViewer();                      // navigating must never leave a stale player open
+  await load(s.dir);
+  if (s.open) { const i = state.filtered.findIndex(x => x.name === s.open); if (i >= 0) openViewer(i); }
+});
 
 (async function boot() {
   state.view = localStorage.getItem("view") || "grid";
