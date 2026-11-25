@@ -1,0 +1,19 @@
+[Unit]
+Description=Artifact file server (read-only browser for generated media)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=@BIN@ -root @ROOT@ -addr @ADDR@
+Restart=always
+RestartSec=2
+# read-only job: nothing here should be able to touch the originals
+ProtectSystem=strict
+ReadOnlyPaths=@ROOT@
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

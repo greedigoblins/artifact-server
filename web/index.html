@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>artifacts</title>
+<style>
+  :root{
+    --bg:#0c0d10; --panel:#14161b; --panel-2:#191c22; --line:#262a33;
+    --ink:#e7e9ee; --muted:#8b93a3; --accent:#e0a15e; --accent-dim:#7a5c39;
+    --radius:10px; --tile:230px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:15px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit}
+  header{
+    position:sticky; top:0; z-index:20; display:flex; gap:14px; align-items:center;
+    padding:12px 18px; background:rgba(12,13,16,.86); backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line); flex-wrap:wrap;
+  }
+  .brand{display:flex; align-items:baseline; gap:9px; font-weight:600; letter-spacing:.2px}
+  .brand .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
+  .brand .root{color:var(--muted); font-weight:400; font-size:12px}
+  nav.crumbs{display:flex; gap:6px; align-items:center; color:var(--muted); font-size:13.5px; flex:1 1 240px; flex-wrap:wrap; min-width:0}
+  nav.crumbs a{text-decoration:none; padding:2px 6px; border-radius:6px; white-space:nowrap}
+  nav.crumbs a:hover{background:var(--panel-2); color:var(--ink)}
+  nav.crumbs .sep{opacity:.4}
+  nav.crumbs .here{color:var(--ink); padding:2px 6px}
+  .tools{display:flex; gap:8px; align-items:center; margin-left:auto}
+  input[type=search]{
+    background:var(--panel); border:1px solid var(--line); color:var(--ink);
+    padding:7px 11px; border-radius:8px; width:210px; outline:none; font-size:13.5px;
+  }
+  input[type=search]:focus{border-color:var(--accent-dim)}
+  select,button.icon{
+    background:var(--panel); border:1px solid var(--line); color:var(--ink);
+    padding:7px 10px; border-radius:8px; font-size:13.5px; cursor:pointer; outline:none;
+  }
+  button.icon:hover,select:hover{border-color:var(--accent-dim)}
+  main{padding:18px}
+  .counts{color:var(--muted); font-size:12.5px; margin:0 2px 14px; letter-spacing:.2px}
+  .grid{display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr))}
+  .grid.list{grid-template-columns:1fr}
+  .card{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    overflow:hidden; cursor:pointer; transition:border-color .12s, transform .12s, background .12s;
+    text-align:left; padding:0; color:inherit; font:inherit; display:flex; flex-direction:column;
+  }
+  .card:hover{border-color:var(--accent-dim); transform:translateY(-1px); background:var(--panel-2)}
+  .thumb{position:relative; aspect-ratio:16/10; background:#0a0b0e; display:grid; place-items:center; overflow:hidden}
+  .thumb img{width:100%; height:100%; object-fit:cover; display:block}
+  .glyph{width:38px; height:38px; opacity:.8}
+  .badge{
+    position:absolute; right:8px; bottom:8px; font-size:10.5px; letter-spacing:.6px; text-transform:uppercase;
+    background:rgba(0,0,0,.62); border:1px solid rgba(255,255,255,.12); color:#dfe3ea;
+    padding:2px 6px; border-radius:5px; backdrop-filter:blur(4px);
+  }
+  .meta{padding:9px 11px 11px; display:flex; flex-direction:column; gap:3px; min-width:0}
+  .name{font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .sub{color:var(--muted); font-size:11.5px; display:flex; gap:8px; overflow:hidden; white-space:nowrap}
+  .grid.list .card{flex-direction:row; align-items:center}
+  .grid.list .thumb{width:150px; aspect-ratio:16/9; flex:none}
+  .grid.list .meta{flex:1}
+  .glyph.dir{color:var(--accent); opacity:.9}
+  .empty{color:var(--muted); padding:48px 6px; text-align:center}
+  /* overlays */
+  .overlay{
+    position:fixed; inset:0; z-index:60; background:rgba(6,7,9,.94); backdrop-filter:blur(6px);
+    display:none; grid-template-rows:auto 1fr auto; padding:0;
+  }
+  .overlay.on{display:grid}
+  .ov-head{display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line)}
+  .ov-title{font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1}
+  .ov-title small{color:var(--muted); display:block; font-size:11.5px; font-weight:400}
+  .ov-body{display:grid; place-items:center; overflow:auto; padding:14px; min-height:0}
+  .ov-body img{max-width:100%; max-height:calc(100vh - 190px); border-radius:6px; box-shadow:0 20px 60px rgba(0,0,0,.6)}
+  .ov-body video{max-width:100%; max-height:calc(100vh - 190px); border-radius:6px; background:#000}
+  .ov-foot{display:flex; gap:10px; align-items:center; justify-content:center; padding:12px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px}
+  .ov-foot button, .ov-head button{
+    background:var(--panel); border:1px solid var(--line); color:var(--ink); border-radius:8px;
+    padding:7px 12px; cursor:pointer; font-size:13px; text-decoration:none;
+  }
+  .ov-foot button:hover,.ov-head button:hover{border-color:var(--accent-dim)}
+  .ov-foot .spacer{flex:1}
+  .audio-wrap{display:grid; gap:22px; justify-items:center; padding:24px}
+  .audio-wrap .art{width:190px;height:190px;border-radius:12px;border:1px solid var(--line);display:grid;place-items:center;background:var(--panel)}
+  .audio-wrap audio{width:min(70vw,520px)}
+  .textbox{width:min(90vw,1000px); max-height:calc(100vh - 200px); overflow:auto; background:var(--panel);
+    border:1px solid var(--line); border-radius:8px; padding:18px 20px; white-space:pre-wrap; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .hint{color:var(--muted); font-size:11.5px; margin:14px 2px 0}
+  kbd{background:var(--panel-2); border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 4px; font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>artifacts</div>
+  <nav class="crumbs" id="crumbs"></nav>
+  <div class="tools">
+    <input id="q" type="search" placeholder="filter this folder…" autocomplete="off">
+    <select id="sort" title="sort">
+      <option value="name">name</option>
+      <option value="mod">newest</option>
+      <option value="size">largest</option>
+      <option value="kind">kind</option>
+    </select>
+    <button class="icon" id="view" title="toggle grid / list (g)">▦</button>
+  </div>
+</header>
+<main>
+  <div class="counts" id="counts"></div>
+  <div class="grid" id="grid"></div>
+  <p class="hint">keys: <kbd>/</kbd> filter · <kbd>g</kbd> grid/list · <kbd>←</kbd><kbd>→</kbd> prev/next · <kbd>Esc</kbd> close</p>
+</main>
+
+<div class="overlay" id="ov">
+  <div class="ov-head">
+    <div class="ov-title" id="ovtitle"></div>
+    <a class="dl" id="ovdl" href="#" download>download</a>
+    <button id="ovclose">close ✕</button>
+  </div>
+  <div class="ov-body" id="ovbody"></div>
+  <div class="ov-foot">
+    <button id="ovprev">← prev</button>
+    <span id="ovpos"></span>
+    <button id="ovnext">next →</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const state = { dir: "", entries: [], filtered: [], index: -1, view: "grid", sort: "name", open: null, rootName: "artifacts" };
+
+const fmtSize = n => {
+  if (n < 1024) return n + " B";
+  const u = ["KB","MB","GB","TB"]; let i = -1, v = n;
+  do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+  return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + u[i];
+};
+const fmtDate = ts => new Date(ts * 1000).toLocaleString(undefined,
+  { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const enc = p => p.split("/").map(encodeURIComponent).join("/");
+
+const GLYPH = {
+  dir:   '<svg class="glyph dir" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h9A1.5 1.5 0 0 1 21 10v7.5A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
+  audio: '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 14v-4M8 18V6M12 16V8M16 19V5M20 14v-4"/></svg>',
+  video: '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="8.5"/><path d="M10 8.8l6 3.2-6 3.2z" fill="currentColor" stroke="none"/></svg>',
+  text:  '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 3.5h8l4 4v13H6z"/><path d="M9 12h6M9 15.5h6M9 8.5h3"/></svg>',
+  doc:   '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 3.5h8l4 4v13H6z"/><path d="M9 13h6M9 16.5h4"/></svg>',
+  other: '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 3.5h8l4 4v13H6z"/></svg>',
+};
+
+function hashState() {
+  // #/some/dir?open=file.mp3
+  const h = location.hash.replace(/^#/, "") || "/";
+  const [p, q] = h.split("?");
+  const params = new URLSearchParams(q || "");
+  return { dir: decodeURI(p).replace(/^\/+|\/+$/g, ""), open: params.get("open") };
+}
+function setHash(dir, open) {
+  let h = "#/" + dir.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  if (open) h += "?open=" + encodeURIComponent(open);
+  history.replaceState(null, "", h);
+}
+
+function crumbs(dir) {
+  const root = state.rootName || "artifacts";
+  const parts = dir.split("/").filter(Boolean);
+  let out = `<a href="#/" data-nav="" title="${root}">⌂</a>`;
+  let acc = "";
+  parts.forEach((p, i) => {
+    acc += (acc ? "/" : "") + p;
+    out += `<span class="sep">/</span>`;
+    out += i === parts.length - 1
+      ? `<span class="here">${p}</span>`
+      : `<a href="#/${enc(acc)}" data-nav="${acc}">${p}</a>`;
+  });
+  return out;
+}
+
+async function load(dir) {
+  const r = await fetch("/api/list?path=" + encodeURIComponent(dir));
+  if (!r.ok) { $("#grid").innerHTML = `<div class="empty">cannot read this folder (${r.status})</div>`; return; }
+  const data = await r.json();
+  state.rootName = data.root;
+  document.title = (dir ? dir.split("/").pop() + " · " : "") + "artifacts";
+  state.dir = dir; state.entries = data.entries;
+  $("#crumbs").innerHTML = crumbs(dir);
+  document.querySelectorAll("[data-nav]").forEach(a => a.onclick = e => {
+    e.preventDefault(); go(a.dataset.nav);
+  });
+  const used = Object.entries(data.counts || {}).filter(([k]) => k !== "dir")
+    .map(([k, v]) => `${v} ${k}`).join(" · ");
+  $("#counts").textContent = [
+    data.counts.dir ? `${data.counts.dir} folder${data.counts.dir > 1 ? "s" : ""}` : "",
+    used
+  ].filter(Boolean).join(" · ") || "empty";
+  applyFilter();
+}
+
+function applyFilter() {
+  const q = $("#q").value.trim().toLowerCase();
+  let es = state.entries.filter(e => !q || e.name.toLowerCase().includes(q));
+  const s = state.sort;
+  es.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    if (s === "mod") return b.mod - a.mod;
+    if (s === "size") return b.size - a.size;
+    if (s === "kind") return (a.kind + a.name).localeCompare(b.kind + b.name);
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+  state.filtered = es;
+  render();
+}
+
+function render() {
+  const g = $("#grid");
+  g.className = "grid" + (state.view === "list" ? " list" : "");
+  if (!state.filtered.length) { g.innerHTML = `<div class="empty">nothing here</div>`; return; }
+  g.innerHTML = state.filtered.map((e, i) => {
+    const thumb = e.kind === "image"
+      ? `<img loading="lazy" src="/raw/${enc(e.path)}" alt="">`
+      : GLYPH[e.kind] || GLYPH.other;
+    const sub = e.is_dir ? "folder" : `${fmtSize(e.size)} · ${fmtDate(e.mod)}`;
+    const badge = (e.kind === "image" || e.is_dir) ? "" : `<span class="badge">${e.ext || e.kind}</span>`;
+    return `<button class="card" data-i="${i}">
+      <div class="thumb">${thumb}${badge}</div>
+      <div class="meta"><div class="name" title="${e.name}">${e.name}</div><div class="sub">${sub}</div></div>
+    </button>`;
+  }).join("");
+  g.querySelectorAll(".card").forEach(c => c.onclick = () => activate(+c.dataset.i));
+}
+
+function activate(i) {
+  const e = state.filtered[i]; if (!e) return;
+  if (e.is_dir) { go(e.path); return; }
+  openViewer(i);
+}
+function go(dir) { state.open = null; setHash(dir, null); load(dir).then(() => window.scrollTo(0, 0)); }
+
+/* ---------- viewer ---------- */
+const ov = $("#ov"), ovbody = $("#ovbody"), ovtitle = $("#ovtitle"), ovdl = $("#ovdl");
+
+function openViewer(i) {
+  const e = state.filtered[i]; if (!e) return;
+  state.index = i; state.open = e.path;
+  setHash(state.dir, e.name);
+  ov.classList.add("on");
+  ovdl.href = "/raw/" + enc(e.path);
+  ovtitle.innerHTML = `${e.name}<small>${fmtSize(e.size)} · ${fmtDate(e.mod)}</small>`;
+  const media = state.filtered.filter(x => !x.is_dir);
+  const pos = media.findIndex(x => x.path === e.path);
+  $("#ovpos").textContent = media.length ? `${pos + 1} / ${media.length}` : "";
+  ovbody.innerHTML = "";
+  if (e.kind === "image") {
+    const img = new Image(); img.src = "/raw/" + enc(e.path); ovbody.appendChild(img);
+  } else if (e.kind === "video") {
+    const v = document.createElement("video");
+    v.src = "/raw/" + enc(e.path); v.controls = true; v.autoplay = true; v.playsInline = true;
+    ovbody.appendChild(v);
+  } else if (e.kind === "audio") {
+    const wrap = document.createElement("div"); wrap.className = "audio-wrap";
+    wrap.innerHTML = `<div class="art">${GLYPH.audio}</div>`;
+    const a = document.createElement("audio");
+    a.src = "/raw/" + enc(e.path); a.controls = true; a.autoplay = true;
+    a.onended = () => step(1);
+    wrap.appendChild(a); ovbody.appendChild(wrap);
+  } else {
+    const pre = document.createElement("div"); pre.className = "textbox"; pre.textContent = "loading…";
+    ovbody.appendChild(pre);
+    fetch("/raw/" + enc(e.path)).then(r => r.text()).then(t => pre.textContent = t)
+      .catch(() => pre.textContent = "cannot display this file");
+  }
+}
+function closeViewer() {
+  ov.classList.remove("on"); ovbody.innerHTML = "";
+  state.open = null; setHash(state.dir, null);
+}
+function step(d) {
+  const media = state.filtered.filter(x => !x.is_dir);
+  if (!media.length) return;
+  let pos = media.findIndex(x => x.path === state.open);
+  pos = (pos + d + media.length) % media.length;
+  const e = media[pos];
+  openViewer(state.filtered.findIndex(x => x.path === e.path));
+}
+
+$("#ovclose").onclick = closeViewer;
+$("#ovprev").onclick = () => step(-1);
+$("#ovnext").onclick = () => step(1);
+ov.addEventListener("click", e => { if (e.target === ov || e.target === ovbody) closeViewer(); });
+
+document.addEventListener("keydown", e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (e.key === "Escape") { if (ov.classList.contains("on")) closeViewer(); else $("#q").blur(); return; }
+  if (typing) return;
+  if (e.key === "/") { e.preventDefault(); $("#q").focus(); return; }
+  if (e.key === "g") { toggleView(); return; }
+  if (ov.classList.contains("on")) {
+    if (e.key === "ArrowRight") step(1);
+    if (e.key === "ArrowLeft") step(-1);
+    return;
+  }
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const i = Math.max(0, Math.min(state.filtered.length - 1, (state.index < 0 ? 0 : state.index) + (e.key === "ArrowRight" ? 1 : -1)));
+    state.index = i; activate(i);
+  }
+});
+
+/* ---------- chrome ---------- */
+$("#q").oninput = applyFilter;
+$("#sort").onchange = e => { state.sort = e.target.value; applyFilter(); };
+function toggleView() {
+  state.view = state.view === "grid" ? "list" : "grid";
+  $("#view").textContent = state.view === "grid" ? "▦" : "☰";
+  localStorage.setItem("view", state.view);
+  applyFilter();
+}
+$("#view").onclick = toggleView;
+
+window.addEventListener("hashchange", () => { const s = hashState(); load(s.dir).then(() => { if (s.open) { const i = state.filtered.findIndex(x => x.name === s.open); if (i >= 0) openViewer(i); } }); });
+
+(async function boot() {
+  state.view = localStorage.getItem("view") || "grid";
+  $("#view").textContent = state.view === "grid" ? "▦" : "☰";
+  const s = hashState();
+  await load(s.dir);
+  if (s.open) { const i = state.filtered.findIndex(x => x.name === s.open); if (i >= 0) openViewer(i); }
+  fetch("/api/health").then(r => r.json()).catch(() => {});
+})();
+</script>
+</body>
+</html>
