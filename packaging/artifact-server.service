@@ -1,17 +1,17 @@
 [Unit]
-Description=Artifact file server (read-only browser for generated media)
+Description=Artifact file server (browse, stream and accept files)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h
-ExecStart=@BIN@ -root @ROOT@ -addr @ADDR@
+ExecStart=@BIN@ -root @ROOT@ -addr @ADDR@ @FLAGS@
 Restart=always
 RestartSec=2
-# read-only job: nothing here should be able to touch the originals
+# everything is read-only except the store itself: uploads land there, nothing else is writable
 ProtectSystem=strict
-ReadOnlyPaths=@ROOT@
+ReadWritePaths=@ROOT@
 NoNewPrivileges=yes
 PrivateTmp=yes
 

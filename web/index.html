@@ -93,6 +93,19 @@
   .textbox{width:min(90vw,1000px); max-height:calc(100vh - 200px); overflow:auto; background:var(--panel);
     border:1px solid var(--line); border-radius:8px; padding:18px 20px; white-space:pre-wrap; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
   .hint{color:var(--muted); font-size:11.5px; margin:14px 2px 0}
+  /* upload */
+  .drop{position:fixed; inset:0; z-index:80; display:none; place-items:center; background:rgba(8,9,12,.84);
+    border:2px dashed var(--accent-dim); pointer-events:none; backdrop-filter:blur(3px)}
+  .drop.on{display:grid}
+  .drop span{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 22px; font-size:14px}
+  .drop b{color:var(--accent); font-weight:600}
+  #toast{position:fixed; left:50%; transform:translateX(-50%); bottom:18px; z-index:90; display:none;
+    max-width:min(92vw,600px); background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:10px 14px; font-size:13px; box-shadow:0 14px 44px rgba(0,0,0,.55)}
+  #toast.on{display:block}
+  #toast.bad{border-color:#6b3b3b}
+  #toast .bar{height:3px; margin-top:8px; border-radius:2px; background:var(--accent); width:0; transition:width .15s}
+  #toast.idle .bar{display:none}
   kbd{background:var(--panel-2); border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 4px; font-size:11px}
 </style>
 </head>
@@ -109,12 +122,14 @@
       <option value="kind">kind</option>
     </select>
     <button class="icon" id="view" title="toggle grid / list (g)">▦</button>
+    <button class="icon" id="up" title="upload files into this folder (u) — or drop them anywhere">⤒</button>
+    <input id="upfile" type="file" multiple hidden>
   </div>
 </header>
 <main>
   <div class="counts" id="counts"></div>
   <div class="grid" id="grid"></div>
-  <p class="hint">keys: <kbd>/</kbd> filter · <kbd>g</kbd> grid/list · <kbd>←</kbd><kbd>→</kbd> prev/next · <kbd>Esc</kbd> close</p>
+  <p class="hint">keys: <kbd>/</kbd> filter · <kbd>g</kbd> grid/list · <kbd>←</kbd><kbd>→</kbd> prev/next · <kbd>u</kbd> upload · <kbd>Esc</kbd> close</p>
 </main>
 
 <div class="overlay" id="ov">
@@ -130,6 +145,9 @@
     <button id="ovnext">next →</button>
   </div>
 </div>
+
+<div class="drop" id="drop"><span>drop to upload into <b id="dropdir">root</b></span></div>
+<div id="toast"><div id="toastmsg"></div><div class="bar" id="toastbar"></div></div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -300,6 +318,7 @@ document.addEventListener("keydown", e => {
   if (typing) return;
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); return; }
   if (e.key === "g") { toggleView(); return; }
+  if (e.key === "u") { e.preventDefault(); upfile.click(); return; }
   if (ov.classList.contains("on")) {
     if (e.key === "ArrowRight") step(1);
     if (e.key === "ArrowLeft") step(-1);
@@ -309,6 +328,80 @@ document.addEventListener("keydown", e => {
     const i = Math.max(0, Math.min(state.filtered.length - 1, (state.index < 0 ? 0 : state.index) + (e.key === "ArrowRight" ? 1 : -1)));
     state.index = i; activate(i);
   }
+});
+
+/* ---------- upload ---------- */
+const upfile = $("#upfile"), dropEl = $("#drop"), toast = $("#toast"), toastMsg = $("#toastmsg"), toastBar = $("#toastbar");
+let toastTimer = null;
+
+function showToast(msg, ms, frac) {
+  toastMsg.textContent = msg;
+  toast.classList.add("on");
+  toast.classList.toggle("bad", /fail|error|cannot/i.test(msg));
+  toast.classList.toggle("idle", frac === undefined);
+  if (frac !== undefined) toastBar.style.width = Math.max(0, Math.min(1, frac)) * 100 + "%";
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => toast.classList.remove("on"), ms);
+}
+
+function postFiles(files) {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    for (const f of files) fd.append("file", f, f.name);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload?onconflict=rename&path=" + encodeURIComponent(state.dir));
+    xhr.responseType = "json";
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) showToast(`uploading ${files.length} file${files.length > 1 ? "s" : ""}… ${Math.round(100 * e.loaded / e.total)}%`, 0, e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      const body = xhr.response || {};
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+      else reject(new Error(body.error || "HTTP " + xhr.status));
+    };
+    xhr.onerror = () => reject(new Error("network error — is the server still up?"));
+    xhr.send(fd);
+  });
+}
+
+async function doUpload(files) {
+  files = [...files].filter(Boolean);
+  if (!files.length) return;
+  const dest = state.dir || "root";
+  showToast(`uploading ${files.length} file${files.length > 1 ? "s" : ""} to ${dest}…`, 0, 0);
+  try {
+    const res = await postFiles(files);
+    const ok = (res.uploaded || []).length;
+    const bad = res.errors || [];
+    await load(state.dir);
+    if (!bad.length) showToast(`${ok} file${ok > 1 ? "s" : ""} uploaded to ${dest}`, 3500);
+    else showToast(`${ok} uploaded, ${bad.length} failed — ${bad.map(e => e.name + ": " + e.error).join("; ")}`, 8000);
+  } catch (err) {
+    showToast("upload failed: " + err.message, 9000);
+  }
+}
+
+$("#up").onclick = () => upfile.click();
+upfile.onchange = () => { doUpload(upfile.files); upfile.value = ""; };
+
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+window.addEventListener("dragenter", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth++;
+  $("#dropdir").textContent = state.dir || "root";
+  dropEl.classList.add("on");
+});
+window.addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("dragleave", e => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) dropEl.classList.remove("on");
+});
+window.addEventListener("drop", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; dropEl.classList.remove("on");
+  doUpload(e.dataTransfer.files);
 });
 
 /* ---------- chrome ---------- */

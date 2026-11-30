@@ -1,7 +1,7 @@
 # artifact-server
 
-A read-only browser for a directory of generated artifacts — audio, video, images, text —
-served over HTTP with Range support so media seeks properly.
+A browser *and* upload target for a directory of generated artifacts — audio, video, images,
+text — served over HTTP with Range support so media seeks properly.
 
 The problem it solves: generators are expensive and non-deterministic. Re-running one to
 *look* at what it produced is a waste, and a re-run is not the artifact you approved. So the
@@ -23,8 +23,14 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
 - Everything is `download`-able; the URL of the current folder and open file is in the
   address bar (`#/project/thing?open=narration.mp3`), so you can paste a link into
   a note and come back to the exact frame.
-- Read-only. There is no upload, rename or delete endpoint, and the unit runs with
-  `ProtectSystem=strict` + `ReadOnlyPaths` on the root.
+- Upload from the browser: drag files anywhere on the page (or press `u`) and they land in
+  the folder you are looking at, with a progress bar. Conflicts get a `-1` suffix instead of
+  overwriting anything.
+- Upload from a script or an agent: `PUT /api/upload/<dir>/<name>` streams a bare body
+  straight to disk; `POST /api/upload?path=<dir>` takes multipart. Every response carries the
+  stored `path`, `size` and `sha256`, so a transfer can be verified instead of assumed.
+- Still no delete and no rename. `onconflict=fail` is the default: an existing artifact is
+  never replaced unless the caller explicitly asks for `onconflict=overwrite`.
 
 ## Layout it expects
 
@@ -65,15 +71,43 @@ boot without a logged-in session. Enable it if your account does not have it yet
 |---|---|
 | `GET /` `/:dir` | the UI (embedded) |
 | `GET /api/list?path=<rel>` | JSON: `{path, parent, root, entries[], counts{}}` |
-| `GET /api/health` | `{ok, root, time, version}` |
+| `GET /api/health` | `{ok, root, time, version, writable, max_upload}` |
+| `PUT /api/upload/<rel>` | store a raw request body at that path → `{path, size, sha256, replaced}` |
+| `POST /api/upload?path=<dir>` | multipart upload, one file per part → `{path, uploaded[], errors[]}` |
+| `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
+| `GET /docs` | the full contract as markdown — hand this URL to another agent |
+| `GET /api/docs` | the same contract as JSON (endpoints, status codes, path rules, examples) |
 | `GET /raw/<rel>` | the file, `Accept-Ranges`, `inline`, correct `Content-Type` |
 
 Paths are normalised and confined to the root; `..` and absolute paths are rejected before
-touching the filesystem.
+touching the filesystem. Uploads take `onconflict=fail|overwrite|rename` (default `fail`),
+are written to a hidden temp file and renamed into place, so a reader never sees a partial
+file. Dot-segments are refused because the listing hides them.
+
+## Uploads
+
+```bash
+# one file, streamed
+curl -T ./narration.mp3 http://host:8089/api/upload/proj/thing/v1/narration.mp3
+
+# several files, multipart
+curl -F file=@a.png -F file=@b.png 'http://host:8089/api/upload?path=proj/thing/v1'
+
+# what happened
+curl -s 'http://host:8089/api/list?path=proj/thing/v1'
+curl -sI 'http://host:8089/raw/proj/thing/v1/narration.mp3'
+```
+
+Writes can be turned off entirely with `-read-only` (or `ARTIFACT_READ_ONLY=1 ./install.sh`),
+and are capped at `-max-upload` bytes per request (default 8 GiB, `0` = unlimited). The unit
+uses `ProtectSystem=strict` + `ReadWritePaths` on the root, so even a bug in the upload path
+cannot write outside the store.
 
 ## Notes
 
 - Bound to `0.0.0.0:8089` by default; open the port in your firewall if it blocks it.
+- Writes mean the store can be filled up. It is not deduplicated and not backed up; watch
+  free space and back up anything that cannot be regenerated.
 - There is **no authentication**. It is a LAN/tailnet tool that serves your own media; put
   it behind a reverse proxy that terminates auth before exposing it anywhere else.
 - Headless Chrome cannot decode `<audio>`/`<video>` (no media pipeline), so an automated

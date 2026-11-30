@@ -7,15 +7,20 @@
 //
 //	artifact-server -root ~/artifacts -addr 0.0.0.0:8089
 //
-// Read-only by design: nothing here can delete or overwrite an original. Uploads, if
-// they ever come, belong behind an explicit flag.
+// Read-only by design for reads: nothing here can delete or overwrite an original unless
+// the client explicitly asks for it. Writes exist only as (a) create-if-absent and
+// (b) replace when the caller passes onconflict=overwrite. Anything else is a 409. The
+// whole write surface is disabled by -read-only.
 package main
 
 import (
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -33,12 +38,20 @@ import (
 )
 
 //go:embed web
+//go:embed docs.md
 var webFS embed.FS
 
+const version = "1.1.0"
+
 var (
-	rootDir  string
-	rootAbs  string
-	addrFlag string
+	rootDir   string
+	rootAbs   string
+	addrFlag  string
+	readOnly  bool
+	maxUpload int64
+
+	// docsTemplate is docs.md with {{PLACEHOLDER}} markers, filled in per request.
+	docsTemplate string
 )
 
 var kindByExt = map[string]string{}
@@ -60,11 +73,11 @@ func init() {
 
 type Entry struct {
 	Name  string `json:"name"`
-	Path  string `json:"path"`   // slash-separated, relative to root
+	Path  string `json:"path"` // slash-separated, relative to root
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
-	Mod   int64  `json:"mod"`    // unix seconds
-	Kind  string `json:"kind"`   // dir|image|audio|video|text|doc|other
+	Mod   int64  `json:"mod"`  // unix seconds
+	Kind  string `json:"kind"` // dir|image|audio|video|text|doc|other
 	Ext   string `json:"ext"`
 	Mime  string `json:"mime"`
 }
@@ -217,16 +230,489 @@ func serveRaw(w http.ResponseWriter, r *http.Request) {
 func apiHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"ok":      true,
-		"root":    rootAbs,
-		"time":    time.Now().Format(time.RFC3339),
-		"version": "1.0.0",
+		"ok":         true,
+		"root":       rootAbs,
+		"time":       time.Now().Format(time.RFC3339),
+		"version":    version,
+		"writable":   !readOnly,
+		"max_upload": maxUpload,
 	})
+}
+
+// ---------- writes ----------
+//
+// Two shapes, one destination model:
+//
+//	PUT /api/upload/<dir>/<name>      raw request body, streamed straight to disk
+//	POST /api/upload?path=<dir>       multipart/form-data, every file part is stored
+//
+// Both take onconflict=fail|overwrite|rename (default fail).
+
+type conflictMode string
+
+const (
+	conflictFail      conflictMode = "fail"
+	conflictOverwrite conflictMode = "overwrite"
+	conflictRename    conflictMode = "rename"
+)
+
+var errExists = errors.New("destination exists")
+
+type UploadResult struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	SHA256    string `json:"sha256"`
+	Replaced  bool   `json:"replaced"`
+	RenamedTo string `json:"renamed_to,omitempty"`
+}
+
+type partError struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+func modeFrom(r *http.Request) (conflictMode, error) {
+	switch v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("onconflict"))); v {
+	case "", "fail", "error":
+		return conflictFail, nil
+	case "overwrite", "replace":
+		return conflictOverwrite, nil
+	case "rename", "keep-both":
+		return conflictRename, nil
+	default:
+		return "", fmt.Errorf("unknown onconflict=%q (use fail, overwrite or rename)", v)
+	}
+}
+
+// validateRel rejects anything the browser cannot show or that would escape the root.
+// Hidden segments are refused because the listing skips them, so an agent that uploaded
+// one would never see it again.
+func validateRel(rel string) error {
+	if rel == "" {
+		return errors.New("empty path")
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("bad path segment in %q", rel)
+		}
+		if strings.HasPrefix(seg, ".") {
+			return fmt.Errorf("segment %q starts with a dot; hidden files are not served", seg)
+		}
+		if len(seg) > 255 {
+			return fmt.Errorf("segment %q is too long", seg)
+		}
+		for _, c := range seg {
+			if c < 0x20 || c == 0x7f {
+				return errors.New("control characters in path")
+			}
+		}
+	}
+	return nil
+}
+
+// safeName reduces a client-supplied filename to one path segment.
+func safeName(name string) (string, error) {
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	if err := validateRel(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// uniqueRel suffixes -1, -2 … before the extension until nothing is in the way.
+func uniqueRel(rel string) (string, error) {
+	ext := path.Ext(rel)
+	stem := strings.TrimSuffix(rel, ext)
+	for i := 1; i < 10000; i++ {
+		cand := fmt.Sprintf("%s-%d%s", stem, i, ext)
+		abs, err := absFor(cand)
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(abs); os.IsNotExist(err) {
+			return cand, nil
+		}
+	}
+	return "", errors.New("cannot find a free name")
+}
+
+// store streams body to rel atomically: a hidden temp file in the destination directory,
+// fsync, rename. A half-finished upload never appears in a listing, and a crash leaves at
+// most one hidden .upload-* file behind.
+func store(rel string, body io.Reader, mode conflictMode) (UploadResult, error) {
+	res := UploadResult{Path: rel}
+	abs, err := absFor(rel)
+	if err != nil {
+		return res, err
+	}
+	if st, err := os.Stat(abs); err == nil {
+		if st.IsDir() {
+			return res, fmt.Errorf("%s is a folder, not a file", rel)
+		}
+		switch mode {
+		case conflictOverwrite:
+			res.Replaced = true
+		case conflictRename:
+			newRel, err := uniqueRel(rel)
+			if err != nil {
+				return res, err
+			}
+			res.RenamedTo, rel, res.Path = newRel, newRel, newRel
+			if abs, err = absFor(rel); err != nil {
+				return res, err
+			}
+		default:
+			return res, errExists
+		}
+	}
+	dir := filepath.Dir(abs)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return res, err
+	}
+	tmp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		return res, err
+	}
+	tmpName := tmp.Name()
+	fail := func(err error) (UploadResult, error) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return res, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), body)
+	if err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return res, err
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		os.Remove(tmpName)
+		return res, err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		os.Remove(tmpName)
+		return res, err
+	}
+	res.Size = n
+	res.SHA256 = fmt.Sprintf("%x", h.Sum(nil))
+	return res, nil
+}
+
+func statusFor(err error) int {
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.Is(err, errExists):
+		return http.StatusConflict
+	case errors.Is(err, os.ErrPermission):
+		return http.StatusForbidden
+	case errors.As(err, &mbe):
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusBadRequest
+}
+
+func writeErr(w http.ResponseWriter, err error, code int) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// capBody enforces -max-upload, failing fast when the length is already known.
+func capBody(w http.ResponseWriter, r *http.Request) error {
+	if maxUpload <= 0 {
+		return nil
+	}
+	if r.ContentLength > maxUpload {
+		return fmt.Errorf("body is %d bytes, limit is %d", r.ContentLength, maxUpload)
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+	return nil
+}
+
+// apiUpload serves both upload shapes.
+func apiUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		writeErr(w, errors.New("use PUT /api/upload/<dir>/<name> with a raw body, or POST /api/upload?path=<dir> with multipart/form-data"), http.StatusMethodNotAllowed)
+		return
+	}
+	if readOnly {
+		writeErr(w, errors.New("uploads are disabled: server is running with -read-only"), http.StatusForbidden)
+		return
+	}
+	mode, err := modeFrom(r)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	if err := capBody(w, r); err != nil {
+		writeErr(w, err, http.StatusRequestEntityTooLarge)
+		return
+	}
+	if r.Method == http.MethodPut {
+		uploadRaw(w, r, mode)
+		return
+	}
+	uploadMultipart(w, r, mode)
+}
+
+// uploadRaw stores the request body at one exact path.
+func uploadRaw(w http.ResponseWriter, r *http.Request, mode conflictMode) {
+	q := r.URL.Query()
+	var rel string
+	rest := strings.TrimPrefix(r.URL.Path, "/api/upload")
+	if strings.Trim(rest, "/") != "" {
+		clean, ok := cleanRel(strings.TrimPrefix(rest, "/"))
+		if !ok {
+			writeErr(w, errors.New("path escapes the root"), http.StatusBadRequest)
+			return
+		}
+		rel = clean
+	} else {
+		dir, ok := cleanRel(q.Get("path"))
+		name, nerr := safeName(q.Get("name"))
+		if !ok || nerr != nil || q.Get("path") == "" && q.Get("name") == "" {
+			writeErr(w, errors.New("path required: PUT /api/upload/<dir>/<name>, or ?path=<dir>&name=<file>"), http.StatusBadRequest)
+			return
+		}
+		rel = path.Join(dir, name)
+	}
+	if err := validateRel(rel); err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	res, err := store(rel, r.Body, mode)
+	if err != nil {
+		code := statusFor(err)
+		msg := err.Error()
+		if errors.Is(err, errExists) {
+			msg = fmt.Sprintf("%s already exists; pass onconflict=overwrite or onconflict=rename", rel)
+		}
+		writeErr(w, errors.New(msg), code)
+		return
+	}
+	log.Printf("upload %s %d bytes %s", res.Path, res.Size, res.SHA256)
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// uploadMultipart stores every file part under ?path=<dir>, keeping the client's names.
+func uploadMultipart(w http.ResponseWriter, r *http.Request, mode conflictMode) {
+	if r.Method != http.MethodPost {
+		writeErr(w, errors.New("raw uploads use PUT; multipart uploads use POST"), http.StatusMethodNotAllowed)
+		return
+	}
+	dir, ok := cleanRel(r.URL.Query().Get("path"))
+	if !ok {
+		writeErr(w, errors.New("path escapes the root"), http.StatusBadRequest)
+		return
+	}
+	if dir != "" {
+		if err := validateRel(dir); err != nil {
+			writeErr(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeErr(w, errors.New("expected multipart/form-data; give a bare body to PUT /api/upload/<path> instead"), http.StatusBadRequest)
+		return
+	}
+	out := struct {
+		Path     string         `json:"path"`
+		Uploaded []UploadResult `json:"uploaded"`
+		Errors   []partError    `json:"errors"`
+	}{Path: dir, Uploaded: []UploadResult{}, Errors: []partError{}}
+	var firstErr error
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
+		}
+		name := part.FileName()
+		if name == "" { // ordinary form field, nothing to store
+			part.Close()
+			continue
+		}
+		clean, nerr := safeName(name)
+		if nerr != nil {
+			out.Errors = append(out.Errors, partError{name, nerr.Error()})
+			part.Close()
+			continue
+		}
+		rel := path.Join(dir, clean)
+		if verr := validateRel(rel); verr != nil {
+			out.Errors = append(out.Errors, partError{name, verr.Error()})
+			part.Close()
+			continue
+		}
+		res, serr := store(rel, part, mode)
+		part.Close()
+		if serr != nil {
+			if firstErr == nil {
+				firstErr = serr
+			}
+			out.Errors = append(out.Errors, partError{name, serr.Error()})
+			continue
+		}
+		log.Printf("upload %s %d bytes %s", res.Path, res.Size, res.SHA256)
+		out.Uploaded = append(out.Uploaded, res)
+	}
+	switch {
+	case len(out.Uploaded) > 0:
+		writeJSON(w, http.StatusCreated, out)
+	case firstErr != nil:
+		writeErr(w, fmt.Errorf("%v (%d others failed)", firstErr, len(out.Errors)), statusFor(firstErr))
+	case len(out.Errors) > 0:
+		writeJSON(w, http.StatusBadRequest, out)
+	default:
+		writeErr(w, errors.New("multipart body contained no file parts"), http.StatusBadRequest)
+	}
+}
+
+// apiMkdir creates (or confirms) a folder so an agent can stage into it.
+func apiMkdir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, errors.New("use POST"), http.StatusMethodNotAllowed)
+		return
+	}
+	if readOnly {
+		writeErr(w, errors.New("writes are disabled: server is running with -read-only"), http.StatusForbidden)
+		return
+	}
+	rel, ok := cleanRel(r.URL.Query().Get("path"))
+	if !ok {
+		writeErr(w, errors.New("path escapes the root"), http.StatusBadRequest)
+		return
+	}
+	if err := validateRel(rel); err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	abs, err := absFor(rel)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		writeErr(w, err, statusFor(err))
+		return
+	}
+	log.Printf("mkdir %s", rel)
+	writeJSON(w, http.StatusCreated, map[string]string{"created": rel})
+}
+
+// ---------- docs ----------
+
+func baseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+// apiDocs is the machine-readable contract: hand an agent this URL and it needs nothing else.
+func apiDocs(w http.ResponseWriter, r *http.Request) {
+	base := baseURL(r)
+	writable := "enabled"
+	if readOnly {
+		writable = "disabled (-read-only)"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service":          "artifact-server",
+		"version":          version,
+		"base_url":         base,
+		"root":             rootAbs,
+		"writes":           writable,
+		"max_upload_bytes": maxUpload,
+		"human_docs":       base + "/docs",
+		"path_rules": []string{
+			"paths are slash-separated and relative to the root; a leading slash is ignored",
+			"'..' and absolute paths are rejected before the filesystem is touched",
+			"segments starting with '.' are rejected (hidden files are not listed or served)",
+			"parent folders are created automatically on upload",
+			"response paths are the canonical path to store: use the returned path, not what you sent",
+		},
+		"endpoints": []map[string]any{
+			{"method": "GET", "path": "/api/health", "description": "liveness, root, version, writable, max_upload"},
+			{"method": "GET", "path": "/api/list?path=<dir>", "description": "JSON listing: {path,parent,root,entries[],counts{}}; entry has name,path,is_dir,size,mod,kind,mime"},
+			{"method": "GET", "path": "/raw/<path>", "description": "the file itself, inline, Range-capable (seekable), correct Content-Type"},
+			{"method": "PUT", "path": "/api/upload/<dir>/<name>", "description": "upload one file: the whole request body is the file, streamed to disk", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
+			{"method": "PUT", "path": "/api/upload?path=<dir>&name=<file>", "description": "same, for clients that cannot put slashes in the URL"},
+			{"method": "POST", "path": "/api/upload?path=<dir>", "description": "multipart/form-data upload; every file part is stored under its own filename", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
+			{"method": "POST", "path": "/api/mkdir?path=<dir>", "description": "create a folder (and parents); idempotent"},
+			{"method": "GET", "path": "/api/docs", "description": "this JSON"},
+			{"method": "GET", "path": "/docs", "description": "the same contract as markdown for humans and LLM prompt context"},
+		},
+		"success_shape": map[string]any{
+			"single":    map[string]any{"path": "<stored path>", "size": 123, "sha256": "<hex>", "replaced": false, "renamed_to": "<set only when onconflict=rename>"},
+			"multipart": map[string]any{"path": "<dir>", "uploaded": []any{"<UploadResult>"}, "errors": []any{"{name,error}"}},
+		},
+		"error_shape": map[string]string{"error": "<message>"},
+		"status_codes": map[string]string{
+			"201": "stored (or folder created)",
+			"400": "bad path, bad onconflict, or not multipart",
+			"403": "writes disabled",
+			"409": "destination exists and onconflict=fail",
+			"413": "body larger than max_upload_bytes",
+			"500": "disk error (permissions, full, io)",
+		},
+		"examples": []string{
+			`curl -T ./narration.mp3 ` + base + `/api/upload/project/thing/v3/narration.mp3`,
+			`curl -T ./stills.zip ` + base + `/api/upload/stills.zip?onconflict=rename`,
+			`curl -F file=@a.png -F file=@b.png ` + base + `/api/upload?path=stills/v1&onconflict=overwrite`,
+			`curl -X POST ` + base + `/api/mkdir?path=new-project/thing`,
+			`curl -s ` + base + `/api/list?path=project/thing`,
+			`curl -sI ` + base + `/raw/project/thing/v3/narration.mp3`,
+		},
+	})
+}
+
+// docsMarkdown serves docs.md with the runtime facts substituted, so the same prose can be
+// handed to a human or pasted into another agent's context.
+func docsMarkdown(w http.ResponseWriter, r *http.Request) {
+	limit := "unlimited"
+	if maxUpload > 0 {
+		limit = fmt.Sprintf("%s (%d bytes) per request", humanBytes(maxUpload), maxUpload)
+	}
+	state := "uploads and mkdir are enabled"
+	if readOnly {
+		state = "the server runs with -read-only: every write returns 403"
+	}
+	body := strings.NewReplacer(
+		"{{BASE}}", baseURL(r),
+		"{{ROOT}}", rootAbs,
+		"{{VERSION}}", version,
+		"{{WRITE_STATE}}", state,
+		"{{LIMIT}}", limit,
+	).Replace(docsTemplate)
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	io.WriteString(w, body)
 }
 
 func main() {
 	root := flag.String("root", envOr("ARTIFACT_ROOT", filepath.Join(homeDir(), "artifacts")), "directory to serve")
 	addr := flag.String("addr", envOr("ARTIFACT_ADDR", "0.0.0.0:8089"), "listen address")
+	flag.BoolVar(&readOnly, "read-only", envBool("ARTIFACT_READ_ONLY"), "disable the upload and mkdir endpoints")
+	flag.Int64Var(&maxUpload, "max-upload", envInt64("ARTIFACT_MAX_UPLOAD", 8<<30), "max bytes accepted by one write request (0 = no limit)")
 	flag.Parse()
 
 	var err error
@@ -243,10 +729,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("embed: %v", err)
 	}
+	docsRaw, err := fs.ReadFile(webFS, "docs.md")
+	if err != nil {
+		log.Fatalf("embed docs: %v", err)
+	}
+	docsTemplate = string(docsRaw)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/list", apiList)
 	mux.HandleFunc("/api/health", apiHealth)
+	mux.HandleFunc("/api/upload", apiUpload)
+	mux.HandleFunc("/api/upload/", apiUpload)
+	mux.HandleFunc("/api/mkdir", apiMkdir)
+	mux.HandleFunc("/api/docs", apiDocs)
+	mux.HandleFunc("/docs", docsMarkdown)
 	mux.HandleFunc("/raw/", serveRaw)
 	mux.Handle("/", noCache(http.FileServerFS(sub)))
 
@@ -257,7 +753,11 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("artifact-server serving %s at http://%s", rootDir, addrFlag)
+		mode := "read-write"
+		if readOnly {
+			mode = "read-only"
+		}
+		log.Printf("artifact-server %s serving %s at http://%s (%s)", version, rootDir, addrFlag, mode)
 		for _, u := range urls(addrFlag) {
 			log.Printf("  %s", u)
 		}
@@ -320,6 +820,36 @@ func noCache(next http.Handler) http.Handler {
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
+	}
+	return def
+}
+
+func humanBytes(n int64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	v, i := float64(n), 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf("%d B", n)
+	}
+	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+func envBool(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func envInt64(k string, def int64) int64 {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
 	}
 	return def
 }
