@@ -179,10 +179,21 @@ function hashState() {
   const params = new URLSearchParams(q || "");
   return { dir: decodeURI(p).replace(/^\/+|\/+$/g, ""), open: params.get("open") };
 }
-function setHash(dir, open) {
+function historyURL(dir, open) {
   let h = "#/" + dir.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   if (open) h += "?open=" + encodeURIComponent(open);
-  history.replaceState(null, "", h);
+  return h;
+}
+// push=true records a real history entry, which is what gives the phone's back gesture
+// something to consume. Opening a player or correcting the URL only replaces in place.
+function setHash(dir, open, push) {
+  const h = historyURL(dir, open);
+  if (push) history.pushState({ dir, open: open || null }, "", h);
+  else history.replaceState({ dir, open: open || null }, "", h);
+}
+function parentOf(dir) {
+  const i = dir.lastIndexOf("/");
+  return i === -1 ? "" : dir.slice(0, i);
 }
 
 function crumbs(dir) {
@@ -258,7 +269,7 @@ function activate(i) {
   if (e.is_dir) { go(e.path); return; }
   openViewer(i);
 }
-function go(dir) { state.open = null; setHash(dir, null); load(dir).then(() => window.scrollTo(0, 0)); }
+function go(dir, push = true) { state.open = null; setHash(dir, null, push); load(dir).then(() => window.scrollTo(0, 0)); }
 
 /* ---------- viewer ---------- */
 const ov = $("#ov"), ovbody = $("#ovbody"), ovtitle = $("#ovtitle"), ovdl = $("#ovdl");
@@ -427,7 +438,39 @@ function toggleView() {
 }
 $("#view").onclick = toggleView;
 
+// On a phone the back gesture is how you move around, so give it a folder meaning
+// instead of "leave the page": one press closes an open player, the next goes up a level,
+// and only at the top does the browser actually leave. This is deliberately deterministic —
+// it follows the folder you are in, not wherever the history stack happens to point.
+// Every entry this app writes carries {dir, open}; a fragment navigation the browser made on
+// its own (typing a hash, restoring a session) arrives with null state. Only our own entries
+// are ours to reinterpret — otherwise editing the URL would be hijacked into "go up".
+let handledHash = null;
+
+window.addEventListener("popstate", e => {
+  if (!e.state || typeof e.state.dir !== "string") return;
+
+  if (ov.classList.contains("on")) {
+    // back while a file is open: close it, and put the entry back so depth is unchanged
+    hideViewer();
+    setHash(state.dir, null, true);
+    handledHash = location.hash;
+    return;
+  }
+  if (!state.dir) return;                      // at the top: let the browser leave, as usual
+
+  hideViewer();
+  go(parentOf(state.dir), false);               // replace, so the stack shrinks with us
+  handledHash = location.hash;
+});
+
 window.addEventListener("hashchange", async () => {
+  // The traversal above already moved us; its hashchange lands after we rewrote the URL.
+  // One-shot guard, cleared on use so a later navigation to the same place still works.
+  if (handledHash !== null && location.hash === handledHash) {
+    handledHash = null;
+    return;
+  }
   const s = hashState();
   hideViewer();                      // navigating must never leave a stale player open
   await load(s.dir);
@@ -438,6 +481,17 @@ window.addEventListener("hashchange", async () => {
   state.view = localStorage.getItem("view") || "grid";
   $("#view").textContent = state.view === "grid" ? "▦" : "☰";
   const s = hashState();
+  // Landing on a deep link leaves only one history entry, so back would exit the site.
+  // Rewrite the current entry to the root and push each ancestor above it: back then walks
+  // the same path the URL describes.
+  if (s.dir) {
+    history.replaceState({ dir: "", open: null }, "", historyURL("", null));
+    let acc = "";
+    for (const part of s.dir.split("/").filter(Boolean)) {
+      acc = acc ? acc + "/" + part : part;
+      history.pushState({ dir: acc, open: null }, "", historyURL(acc, null));
+    }
+  }
   await load(s.dir);
   if (s.open) { const i = state.filtered.findIndex(x => x.name === s.open); if (i >= 0) openViewer(i); }
   fetch("/api/health").then(r => r.json()).catch(() => {});

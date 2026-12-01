@@ -25,6 +25,10 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
 - Everything is `download`-able; the URL of the current folder and open file is in the
   address bar (`#/project/thing?open=narration.mp3`), so you can paste a link into
   a note and come back to the exact frame.
+- The back button — or the phone's back gesture — goes **up one folder** instead of leaving
+  the page: one press closes an open player, the next goes up a level, and only at the top
+  does the browser actually leave. It follows the folder you are in, so it does not matter
+  whether you got there by clicking, by breadcrumb or by pasting a deep link.
 - Upload from the browser: drag files anywhere on the page (or press `u`) and they land in
   the folder you are looking at, with a progress bar. Conflicts get a `-1` suffix instead of
   overwriting anything.
