@@ -278,14 +278,20 @@ function openViewer(i) {
     const img = new Image(); img.src = "/raw/" + enc(e.path); ovbody.appendChild(img);
   } else if (e.kind === "video") {
     const v = document.createElement("video");
-    v.src = "/raw/" + enc(e.path); v.controls = true; v.autoplay = true; v.playsInline = true;
+    // no autoplay: opening a file must not start sound. Metadata only, so duration shows
+    // without pulling the whole file over the wire.
+    v.src = "/raw/" + enc(e.path); v.controls = true; v.autoplay = false;
+    v.preload = "metadata"; v.playsInline = true;
     ovbody.appendChild(v);
   } else if (e.kind === "audio") {
     const wrap = document.createElement("div"); wrap.className = "audio-wrap";
     wrap.innerHTML = `<div class="art">${GLYPH.audio}</div>`;
     const a = document.createElement("audio");
-    a.src = "/raw/" + enc(e.path); a.controls = true; a.autoplay = true;
-    a.onended = () => step(1);
+    a.src = "/raw/" + enc(e.path); a.controls = true; a.autoplay = false;
+    a.preload = "metadata";
+    // A track that reaches its end continues down the folder — but only because the user
+    // started playback; opening a file never begins one.
+    a.onended = () => { step(1); playCurrentMedia(); };
     wrap.appendChild(a); ovbody.appendChild(wrap);
   } else {
     const pre = document.createElement("div"); pre.className = "textbox"; pre.textContent = "loading…";
@@ -298,6 +304,12 @@ function hideViewer() {
   ov.classList.remove("on"); ovbody.innerHTML = ""; state.open = null;
 }
 function closeViewer() { hideViewer(); setHash(state.dir, null); }
+// playCurrentMedia resumes whatever the viewer just opened, best-effort: a browser that
+// blocks the programmatic play() call simply leaves the new track paused.
+function playCurrentMedia() {
+  const el = ovbody.querySelector("audio,video");
+  if (el && el.play) el.play().catch(() => {});
+}
 function step(d) {
   const media = state.filtered.filter(x => !x.is_dir);
   if (!media.length) return;

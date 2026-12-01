@@ -17,8 +17,10 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
 - Folder tree under the root, browsable with breadcrumbs, filter and sort (name / newest /
   largest / kind), grid or list.
 - Click an image → full-size viewer with ← / → through the folder. Click audio or video →
-  HTML5 player with a playlist position (`3 / 12`), keyboard seek-prev/next between files,
-  and auto-advance when an audio track ends.
+  HTML5 player with a playlist position (`3 / 12`) and keyboard seek-prev/next between
+  files. Playback never starts on its own: opening a file loads it paused (metadata only),
+  and only pressing play begins it. A track that *you* played through to its end continues
+  to the next one in the folder.
 - Text, JSON, logs and scripts open in a pre block instead of downloading.
 - Everything is `download`-able; the URL of the current folder and open file is in the
   address bar (`#/project/thing?open=narration.mp3`), so you can paste a link into
