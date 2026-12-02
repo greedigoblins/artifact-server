@@ -19,9 +19,14 @@ Read `writable` from `/api/health`. If it is false, stop — every write returns
 
 | request | result |
 |---|---|
+| `GET /api/health` | liveness: `ok`, `root`, `version`, `writable`, `max_upload` |
+| `GET /api/docs` | this contract as JSON, if you would rather parse than read |
 | `GET /api/list?path=<dir>` | JSON `{path, parent, root, entries[], counts{}}`. Each entry: `name, path, is_dir, size, mod, kind, mime` |
 | `GET /raw/<path>` | the file, `inline`, correct `Content-Type`, supports `Range` so audio/video seek properly. Add `?download=1` to force a download instead of inline display |
 | `GET /view/<path>` | standalone HTML page for one file — player, download, link back to its folder. The link to hand to a person |
+| `PUT /api/upload/<dir>/<name>` | store a raw request body at that path — see Writing |
+| `POST /api/upload?path=<dir>` | multipart upload, one file per part |
+| `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
 | `DELETE /api/delete?path=<rel>&confirm=1` | delete a file (folders need `recursive=1`). Permanent |
 | `GET /` | the HTML browser: cards play audio/video inline, and each file offers share (`/view/…`) and download |
 

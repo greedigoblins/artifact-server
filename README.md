@@ -42,7 +42,11 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
 - Upload from a script or an agent: `PUT /api/upload/<dir>/<name>` streams a bare body
   straight to disk; `POST /api/upload?path=<dir>` takes multipart. Every response carries the
   stored `path`, `size` and `sha256`, so a transfer can be verified instead of assumed.
-- Still no delete and no rename. `onconflict=fail` is the default: an existing artifact is
+- Delete from the browser: the trash button on any card asks first, naming the exact path —
+  for a folder it warns that everything inside goes too. Scripts use
+  `DELETE /api/delete?path=<rel>&confirm=1` (folders add `recursive=1`). Permanent, no trash,
+  no undo.
+- There is still no rename, and `onconflict=fail` is the default: an existing artifact is
   never replaced unless the caller explicitly asks for `onconflict=overwrite`.
 
 ## Layout it expects

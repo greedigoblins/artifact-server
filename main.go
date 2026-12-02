@@ -820,10 +820,13 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 		},
 		"error_shape": map[string]string{"error": "<message>"},
 		"status_codes": map[string]string{
+			"200": "deleted",
 			"201": "stored (or folder created)",
-			"400": "bad path, bad onconflict, or not multipart",
-			"403": "writes disabled",
-			"409": "destination exists and onconflict=fail",
+			"400": "bad path, bad onconflict, missing confirm, or a body that is not multipart",
+			"403": "writes disabled (-read-only)",
+			"404": "delete: nothing at that path",
+			"405": "wrong method for the endpoint",
+			"409": "destination exists with onconflict=fail, or deleting a folder without recursive=1",
 			"413": "body larger than max_upload_bytes",
 			"500": "disk error (permissions, full, io)",
 		},
@@ -845,7 +848,7 @@ func docsMarkdown(w http.ResponseWriter, r *http.Request) {
 	if maxUpload > 0 {
 		limit = fmt.Sprintf("%s (%d bytes) per request", humanBytes(maxUpload), maxUpload)
 	}
-	state := "uploads and mkdir are enabled"
+	state := "uploads, mkdir and delete are enabled"
 	if readOnly {
 		state = "the server runs with -read-only: every write returns 403"
 	}
