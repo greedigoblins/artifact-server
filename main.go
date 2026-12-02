@@ -769,6 +769,79 @@ func apiDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// apiRename renames a file or folder, and — because the destination may be a path — moves it.
+// It refuses to overwrite: os.Rename would replace the target silently, and there is no undo.
+func apiRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, errors.New("use POST"), http.StatusMethodNotAllowed)
+		return
+	}
+	if readOnly {
+		writeErr(w, errors.New("renames are disabled: server is running with -read-only"), http.StatusForbidden)
+		return
+	}
+	q := r.URL.Query()
+	from, okFrom := cleanRel(q.Get("path"))
+	to, okTo := cleanRel(q.Get("to"))
+	if !okFrom || !okTo || from == "" || to == "" {
+		writeErr(w, errors.New("path and to are required: POST /api/rename?path=<rel>&to=<rel>"), http.StatusBadRequest)
+		return
+	}
+	if from == to {
+		writeErr(w, errors.New("source and destination are the same path"), http.StatusBadRequest)
+		return
+	}
+	if err := validateRel(from); err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	if err := validateRel(to); err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	fromAbs, err := absFor(from)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	toAbs, err := absFor(to)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	st, err := os.Lstat(fromAbs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, fmt.Errorf("%s does not exist", from), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err, statusFor(err))
+		return
+	}
+	if _, err := os.Lstat(toAbs); err == nil {
+		writeErr(w, fmt.Errorf("%s already exists; delete it first or pick another name", to), http.StatusConflict)
+		return
+	}
+	if st.IsDir() && strings.HasPrefix(toAbs, fromAbs+string(os.PathSeparator)) {
+		writeErr(w, errors.New("cannot move a folder inside itself"), http.StatusBadRequest)
+		return
+	}
+	if dst, err := os.Stat(filepath.Dir(toAbs)); err != nil || !dst.IsDir() {
+		writeErr(w, fmt.Errorf("destination folder %s does not exist", path.Dir(to)), http.StatusConflict)
+		return
+	}
+	if err := os.Rename(fromAbs, toAbs); err != nil {
+		writeErr(w, err, statusFor(err))
+		return
+	}
+	kind := "file"
+	if st.IsDir() {
+		kind = "folder"
+	}
+	log.Printf("rename %s -> %s", from, to)
+	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "type": kind})
+}
+
 // ---------- docs ----------
 
 func baseURL(r *http.Request) string {
@@ -810,6 +883,7 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 			{"method": "PUT", "path": "/api/upload?path=<dir>&name=<file>", "description": "same, for clients that cannot put slashes in the URL"},
 			{"method": "POST", "path": "/api/upload?path=<dir>", "description": "multipart/form-data upload; every file part is stored under its own filename", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
 			{"method": "POST", "path": "/api/mkdir?path=<dir>", "description": "create a folder (and parents); idempotent"},
+			{"method": "POST", "path": "/api/rename?path=<rel>&to=<rel>", "description": "rename or move a file or folder. Refuses to overwrite an existing destination (409); the destination folder must exist"},
 			{"method": "DELETE", "path": "/api/delete?path=<rel>&confirm=1", "description": "delete a file permanently. Folders need recursive=1. The confirm parameter is mandatory so a stray request cannot delete anything", "query": map[string]string{"confirm": "required, any value", "recursive": "required when path is a folder"}},
 			{"method": "GET", "path": "/api/docs", "description": "this JSON"},
 			{"method": "GET", "path": "/docs", "description": "the same contract as markdown for humans and LLM prompt context"},
@@ -820,13 +894,13 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 		},
 		"error_shape": map[string]string{"error": "<message>"},
 		"status_codes": map[string]string{
-			"200": "deleted",
+			"200": "deleted, or renamed",
 			"201": "stored (or folder created)",
 			"400": "bad path, bad onconflict, missing confirm, or a body that is not multipart",
 			"403": "writes disabled (-read-only)",
 			"404": "delete: nothing at that path",
 			"405": "wrong method for the endpoint",
-			"409": "destination exists with onconflict=fail, or deleting a folder without recursive=1",
+			"409": "destination exists (onconflict=fail, or a rename target), a folder deleted without recursive=1, or a rename into a missing folder",
 			"413": "body larger than max_upload_bytes",
 			"500": "disk error (permissions, full, io)",
 		},
@@ -848,7 +922,7 @@ func docsMarkdown(w http.ResponseWriter, r *http.Request) {
 	if maxUpload > 0 {
 		limit = fmt.Sprintf("%s (%d bytes) per request", humanBytes(maxUpload), maxUpload)
 	}
-	state := "uploads, mkdir and delete are enabled"
+	state := "uploads, mkdir, rename and delete are enabled"
 	if readOnly {
 		state = "the server runs with -read-only: every write returns 403"
 	}
@@ -898,6 +972,7 @@ func main() {
 	mux.HandleFunc("/api/upload", apiUpload)
 	mux.HandleFunc("/api/upload/", apiUpload)
 	mux.HandleFunc("/api/mkdir", apiMkdir)
+	mux.HandleFunc("/api/rename", apiRename)
 	mux.HandleFunc("/api/delete", apiDelete)
 	mux.HandleFunc("/api/docs", apiDocs)
 	mux.HandleFunc("/docs", docsMarkdown)

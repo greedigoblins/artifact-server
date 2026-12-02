@@ -27,6 +27,7 @@ Read `writable` from `/api/health`. If it is false, stop — every write returns
 | `PUT /api/upload/<dir>/<name>` | store a raw request body at that path — see Writing |
 | `POST /api/upload?path=<dir>` | multipart upload, one file per part |
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
+| `POST /api/rename?path=<rel>&to=<rel>` | rename or move a file or folder; never overwrites |
 | `DELETE /api/delete?path=<rel>&confirm=1` | delete a file (folders need `recursive=1`). Permanent |
 | `GET /` | the HTML browser: cards play audio/video inline, and each file offers share (`/view/…`) and download |
 
@@ -80,6 +81,18 @@ curl -X POST '{{BASE}}/api/mkdir?path=new-project/thing'
 
 Uploads create parents anyway; `mkdir` exists to stage an empty folder first. Idempotent.
 
+## Renaming and moving
+
+```bash
+curl -X POST '{{BASE}}/api/rename?path=stills/v1/old.png&to=stills/v1/final.png'
+curl -X POST '{{BASE}}/api/rename?path=stills/v1/final.png&to=stills/archive/final.png'
+```
+
+`to` is a name in the same folder or a full relative path, so the same call moves. Answer:
+`{"from":"…","to":"…","type":"file|folder"}`. It refuses to overwrite (409) — `os.Rename`
+would silently replace the target and there is no undo — and the destination folder must
+already exist (409 otherwise), which is the one place this differs from upload.
+
 ## Deleting
 
 ```bash
@@ -104,6 +117,7 @@ you get 409). Answer: `{"deleted":"<path>","type":"file|folder","size":123}`.
 - One request is capped by the upload limit above; send large sets as several requests.
 - Wrong method → 405. Bad path → 400. Existing destination with `fail` → 409. Too big → 413.
 - A delete without `confirm` → 400, a folder without `recursive` → 409. There is no undo.
+- A rename onto something that exists → 409; into a folder that does not exist → 409.
 
 ## Verify what you stored
 

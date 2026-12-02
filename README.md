@@ -46,8 +46,12 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
   for a folder it warns that everything inside goes too. Scripts use
   `DELETE /api/delete?path=<rel>&confirm=1` (folders add `recursive=1`). Permanent, no trash,
   no undo.
-- There is still no rename, and `onconflict=fail` is the default: an existing artifact is
-  never replaced unless the caller explicitly asks for `onconflict=overwrite`.
+- Rename from the browser: the pencil button on any card opens a prompt with the current name
+  and the stem preselected, so the extension is not lost by accident. Scripts use
+  `POST /api/rename?path=<rel>&to=<rel>`, which also moves (`to` may be a path) but never
+  overwrites — a destination that exists is a 409.
+- `onconflict=fail` is the default for uploads: an existing artifact is never replaced unless
+  the caller explicitly asks for `onconflict=overwrite`.
 
 ## Layout it expects
 
@@ -92,6 +96,7 @@ boot without a logged-in session. Enable it if your account does not have it yet
 | `PUT /api/upload/<rel>` | store a raw request body at that path → `{path, size, sha256, replaced}` |
 | `POST /api/upload?path=<dir>` | multipart upload, one file per part → `{path, uploaded[], errors[]}` |
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
+| `POST /api/rename?path=<rel>&to=<rel>` | rename or move a file/folder → `{from, to, type}`; never overwrites |
 | `DELETE /api/delete?path=<rel>&confirm=1` | delete a file permanently; folders need `recursive=1` |
 | `GET /docs` | the full contract as markdown — hand this URL to another agent |
 | `GET /api/docs` | the same contract as JSON (endpoints, status codes, path rules, examples) |

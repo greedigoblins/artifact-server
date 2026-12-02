@@ -99,6 +99,12 @@
   .confirm-actions button.danger{background:#3a1d1d; border-color:#6e3a3a; color:#f0b4b4}
   .confirm-actions button.danger:hover{border-color:#c46b6b; color:#ffd0d0}
   .confirm-actions button[disabled]{opacity:.6; cursor:progress}
+  .confirm-actions button.primary{background:#2a2318; border-color:var(--accent-dim); color:var(--accent)}
+  .confirm-actions button.primary:hover{border-color:var(--accent); color:#f0bb84}
+  .confirm-input{width:100%; background:var(--panel-2); border:1px solid var(--line); color:var(--ink);
+    border-radius:8px; padding:9px 11px; font:13.5px ui-monospace,SFMono-Regular,Menlo,monospace;
+    margin-bottom:10px; outline:none}
+  .confirm-input:focus{border-color:var(--accent-dim)}
   .glyph{width:38px; height:38px; opacity:.8}
   .badge{
     position:absolute; right:8px; bottom:8px; font-size:10.5px; letter-spacing:.6px; text-transform:uppercase;
@@ -218,6 +224,19 @@
   </div>
 </div>
 
+<div class="confirm" id="rename">
+  <div class="confirm-box" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+    <div class="confirm-title" id="rename-title">Rename</div>
+    <div class="confirm-name" id="rename-path"></div>
+    <input class="confirm-input" id="rename-input" spellcheck="false" autocomplete="off" aria-label="new name">
+    <div class="confirm-note">Keep the extension — the player and download button pick the type from it.</div>
+    <div class="confirm-actions">
+      <button id="rename-cancel">cancel</button>
+      <button id="rename-yes" class="primary">rename</button>
+    </div>
+  </div>
+</div>
+
 <div class="drop" id="drop"><span>drop to upload into <b id="dropdir">root</b></span></div>
 <div id="toast"><div id="toastmsg"></div><div class="bar" id="toastbar"></div></div>
 
@@ -285,7 +304,8 @@ function crumbs(dir) {
 
 async function load(dir) {
   stopInline();                      // a detached media element would keep playing
-  closeConfirm();                    // never leave a delete prompt pointing at another folder
+  closeConfirm();                    // never leave a prompt pointing at another folder
+  closeRename();
   const r = await fetch("/api/list?path=" + encodeURIComponent(dir));
   if (!r.ok) { $("#grid").innerHTML = `<div class="empty">cannot read this folder (${r.status})</div>`; return; }
   const data = await r.json();
@@ -321,6 +341,7 @@ function applyFilter() {
 }
 
 const TRASH = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 4.5h4M6.5 7l.9 12.5h9.2L17.5 7M10 11v5M14 11v5"/></svg>';
+const PENCIL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM14.5 5.5l4 4"/></svg>';
 const escAttr = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /* ---------- inline playback ----------
@@ -408,14 +429,16 @@ function render() {
       : "";
     const del = `<button class="act del" data-act="del" aria-label="delete"
         title="delete${e.is_dir ? " folder and everything inside" : " this file"}">${TRASH}</button>`;
+    const ren = `<button class="act" data-act="rename" aria-label="rename"
+        title="rename${e.is_dir ? " folder" : " file"}">${PENCIL}</button>`;
     const acts = e.is_dir
-      ? `<div class="acts">${del}</div>`
+      ? `<div class="acts">${ren}${del}</div>`
       : `<div class="acts">
         <a class="act" data-act="page" href="/view/${enc(e.path)}" target="_blank" rel="noopener"
            title="open on a page of its own — this is the link to share" aria-label="open page">⤢</a>
         <a class="act" data-act="dl" href="/raw/${enc(e.path)}?download=1" download
            title="download" aria-label="download">⤓</a>
-        ${del}
+        ${ren}${del}
       </div>`;
     return `<div class="card" data-i="${i}" role="button" tabindex="0">
       <div class="thumb"><div class="media">${thumb}</div>${badge}${play}${acts}</div>
@@ -443,6 +466,11 @@ function render() {
     ev.stopPropagation();
     const card = b.closest(".card");
     askDelete(state.filtered[+card.dataset.i]);
+  });
+  g.querySelectorAll('[data-act="rename"]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const card = b.closest(".card");
+    askRename(state.filtered[+card.dataset.i]);
   });
 
   // put a running player back where it was: filtering or sorting must not kill playback
@@ -532,6 +560,10 @@ ov.addEventListener("click", e => { if (e.target === ov || e.target === ovbody) 
 
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (renameEl.classList.contains("on")) {
+    if (e.key === "Escape") closeRename();
+    return;                       // the dialog owns the keyboard while it is open
+  }
   if (confirmEl.classList.contains("on")) {
     if (e.key === "Escape") closeConfirm();
     return;                       // the dialog owns the keyboard while it is open
@@ -670,6 +702,64 @@ confirmYes.onclick = async () => {
     confirmYes.disabled = false;
   }
 };
+
+/* ---------- rename ---------- */
+const renameEl = $("#rename"), renameInput = $("#rename-input"), renameYes = $("#rename-yes"), renameCancel = $("#rename-cancel");
+let renameTarget = null;
+
+function askRename(e) {
+  if (!e) return;
+  renameTarget = e;
+  $("#rename-path").textContent = e.path;
+  renameInput.value = e.name;
+  renameEl.classList.add("on");
+  renameInput.focus();
+  // preselect the stem, not the extension: a renamed mp3 that keeps ".mp3" still plays
+  const dot = e.name.lastIndexOf(".");
+  renameInput.setSelectionRange(0, e.is_dir || dot <= 0 ? e.name.length : dot);
+}
+
+function closeRename() {
+  renameEl.classList.remove("on");
+  renameTarget = null;
+}
+
+async function submitRename() {
+  const target = renameTarget;
+  if (!target) return;
+  const name = renameInput.value.trim();
+  if (!name || name === target.name) { closeRename(); return; }
+  if (/[/\\]/.test(name)) { showToast("a name cannot contain a slash", 6000); return; }
+  const dir = target.path.includes("/") ? target.path.slice(0, target.path.lastIndexOf("/")) : "";
+  const to = dir ? dir + "/" + name : name;
+  renameYes.disabled = true;
+  try {
+    const url = "/api/rename?path=" + encodeURIComponent(target.path) + "&to=" + encodeURIComponent(to);
+    const r = await fetch(url, { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { showToast("rename failed: " + (body.error || "HTTP " + r.status), 9000); return; }
+    closeRename();
+    showToast(`renamed to ${name}`, 3500);
+    await load(state.dir);
+    // a new name can sort elsewhere in the grid; keep the item in sight
+    const i = state.filtered.findIndex(x => x.path === to);
+    if (i >= 0) {
+      const card = document.querySelector(`.card[data-i="${i}"]`);
+      if (card) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  } catch (err) {
+    showToast("rename failed: " + err.message, 9000);
+  } finally {
+    renameYes.disabled = false;
+  }
+}
+
+renameCancel.onclick = closeRename;
+renameYes.onclick = submitRename;
+renameEl.onclick = ev => { if (ev.target === renameEl) closeRename(); };
+renameInput.addEventListener("keydown", ev => {
+  if (ev.key === "Enter") { ev.preventDefault(); submitRename(); }
+});
 
 /* ---------- chrome ---------- */
 $("#q").oninput = applyFilter;
