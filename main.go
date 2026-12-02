@@ -14,18 +14,21 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"html/template"
 	"io"
 	"io/fs"
 	"log"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -39,6 +42,7 @@ import (
 
 //go:embed web
 //go:embed docs.md
+//go:embed view.html
 var webFS embed.FS
 
 const version = "1.1.0"
@@ -52,6 +56,8 @@ var (
 
 	// docsTemplate is docs.md with {{PLACEHOLDER}} markers, filled in per request.
 	docsTemplate string
+	// viewTmpl is the standalone single-file page behind /view/<path>.
+	viewTmpl *template.Template
 )
 
 var kindByExt = map[string]string{}
@@ -221,9 +227,91 @@ func serveRaw(w http.ResponseWriter, r *http.Request) {
 	if kindOf(abs, false) == "text" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
-	w.Header().Set("Content-Disposition", "inline")
+	// ?download=1 is what the UI's download button points at: the same bytes, but the browser
+	// saves them instead of trying to render them.
+	if r.URL.Query().Has("download") {
+		w.Header().Set("Content-Disposition", downloadDisposition(st.Name()))
+	} else {
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+}
+
+// escapePath escapes a slash-separated relative path segment by segment, so the slashes
+// survive as path separators.
+func escapePath(rel string) string {
+	parts := strings.Split(rel, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// downloadDisposition builds a Content-Disposition that survives non-ASCII filenames.
+func downloadDisposition(name string) string {
+	if ascii := func(s string) bool {
+		for _, r := range s {
+			if r < 0x20 || r > 0x7e {
+				return false
+			}
+		}
+		return true
+	}(name); ascii {
+		return fmt.Sprintf("attachment; filename=%q", name)
+	}
+	return fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", "download"+filepath.Ext(name), url.PathEscape(name))
+}
+
+// serveView is the standalone page a file can be shared as: one player, a download button and
+// a way back into the browser. It is plain HTML, so the link works for anyone given the URL.
+func serveView(w http.ResponseWriter, r *http.Request) {
+	rel, ok := cleanRel(strings.TrimPrefix(r.URL.Path, "/view/"))
+	if !ok || rel == "" {
+		http.NotFound(w, r)
+		return
+	}
+	abs, err := absFor(rel)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := os.Stat(abs)
+	if err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	dir := path.Dir(rel)
+	if dir == "." {
+		dir = ""
+	}
+	src := "/raw/" + escapePath(rel)
+	data := struct {
+		Name, Path, Kind, Size, Mod, Mime string
+		Src, Download, AppURL, Base, Root string
+	}{
+		Name:     path.Base(rel),
+		Path:     rel,
+		Kind:     kindOf(rel, false),
+		Size:     humanBytes(st.Size()),
+		Mod:      st.ModTime().Format("2 Jan 2006 15:04"),
+		Mime:     mime.TypeByExtension(filepath.Ext(rel)),
+		Src:      src,
+		Download: src + "?download=1",
+		AppURL:   baseURL(r) + "/#/" + escapePath(dir),
+		Base:     baseURL(r),
+		Root:     filepath.Base(rootAbs),
+	}
+	// Render into a buffer first: a template error must not ship half a page.
+	var buf bytes.Buffer
+	if err := viewTmpl.Execute(&buf, data); err != nil {
+		log.Printf("view %s: %v", rel, err)
+		http.Error(w, "cannot render this file", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(buf.Bytes())
 }
 
 // apiHealth is what the UI polls to show a liveness dot.
@@ -653,7 +741,8 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 		"endpoints": []map[string]any{
 			{"method": "GET", "path": "/api/health", "description": "liveness, root, version, writable, max_upload"},
 			{"method": "GET", "path": "/api/list?path=<dir>", "description": "JSON listing: {path,parent,root,entries[],counts{}}; entry has name,path,is_dir,size,mod,kind,mime"},
-			{"method": "GET", "path": "/raw/<path>", "description": "the file itself, inline, Range-capable (seekable), correct Content-Type"},
+			{"method": "GET", "path": "/raw/<path>", "description": "the file itself, inline, Range-capable (seekable), correct Content-Type", "query": map[string]string{"download": "add ?download=1 to force Content-Disposition: attachment"}},
+			{"method": "GET", "path": "/view/<path>", "description": "standalone HTML page for one file: player, download button, link back to its folder. This is the shareable link"},
 			{"method": "PUT", "path": "/api/upload/<dir>/<name>", "description": "upload one file: the whole request body is the file, streamed to disk", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
 			{"method": "PUT", "path": "/api/upload?path=<dir>&name=<file>", "description": "same, for clients that cannot put slashes in the URL"},
 			{"method": "POST", "path": "/api/upload?path=<dir>", "description": "multipart/form-data upload; every file part is stored under its own filename", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
@@ -734,6 +823,7 @@ func main() {
 		log.Fatalf("embed docs: %v", err)
 	}
 	docsTemplate = string(docsRaw)
+	viewTmpl = template.Must(template.ParseFS(webFS, "view.html"))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/list", apiList)
@@ -744,6 +834,7 @@ func main() {
 	mux.HandleFunc("/api/docs", apiDocs)
 	mux.HandleFunc("/docs", docsMarkdown)
 	mux.HandleFunc("/raw/", serveRaw)
+	mux.HandleFunc("/view/", serveView)
 	mux.Handle("/", noCache(http.FileServerFS(sub)))
 
 	srv := &http.Server{

@@ -54,6 +54,29 @@
   .card:hover{border-color:var(--accent-dim); transform:translateY(-1px); background:var(--panel-2)}
   .thumb{position:relative; aspect-ratio:16/10; background:#0a0b0e; display:grid; place-items:center; overflow:hidden}
   .thumb img{width:100%; height:100%; object-fit:cover; display:block}
+  .thumb .media{position:absolute; inset:0; display:grid; place-items:center; overflow:hidden}
+  /* inline playback, straight from the card: no viewer round-trip */
+  .thumb.playing{background:#08090c}
+  .thumb.playing .badge,.thumb.playing .playbtn{display:none}
+  .thumb.playing .media .glyph{position:absolute; opacity:.14; transform:scale(1.8)}
+  .thumb.playing .media audio{position:relative; z-index:1; width:calc(100% - 14px); margin-bottom:8px; align-self:end}
+  .thumb.playing .media video{width:100%; height:100%; object-fit:contain; background:#000}
+  .playbtn{position:absolute; inset:0; z-index:2; border:0; background:transparent; cursor:pointer;
+    display:grid; place-items:center; padding:0}
+  .playbtn span{
+    width:46px; height:46px; border-radius:50%; display:grid; place-items:center; font-size:14px;
+    background:rgba(8,9,12,.72); border:1px solid rgba(255,255,255,.2); color:#fff;
+    backdrop-filter:blur(4px); transition:border-color .12s, transform .12s;
+  }
+  .card:hover .playbtn span,.playbtn:focus-visible span{border-color:var(--accent); color:var(--accent); transform:scale(1.06)}
+  .acts{position:absolute; top:6px; right:6px; z-index:3; display:flex; gap:5px}
+  .act{
+    width:26px; height:26px; border-radius:7px; display:grid; place-items:center; cursor:pointer;
+    background:rgba(10,11,14,.72); border:1px solid rgba(255,255,255,.14); color:#dfe3ea;
+    font-size:13px; line-height:1; text-decoration:none; padding:0; backdrop-filter:blur(4px);
+  }
+  .act:hover,.act:focus-visible{border-color:var(--accent); color:var(--accent); outline:none}
+  .act.stop:hover{border-color:#c46b6b; color:#e08b8b}
   .glyph{width:38px; height:38px; opacity:.8}
   .badge{
     position:absolute; right:8px; bottom:8px; font-size:10.5px; letter-spacing:.6px; text-transform:uppercase;
@@ -135,6 +158,7 @@
 <div class="overlay" id="ov">
   <div class="ov-head">
     <div class="ov-title" id="ovtitle"></div>
+    <a class="dl" id="ovpage" href="#" target="_blank" rel="noopener">open page</a>
     <a class="dl" id="ovdl" href="#" download>download</a>
     <button id="ovclose">close ✕</button>
   </div>
@@ -212,6 +236,7 @@ function crumbs(dir) {
 }
 
 async function load(dir) {
+  stopInline();                      // a detached media element would keep playing
   const r = await fetch("/api/list?path=" + encodeURIComponent(dir));
   if (!r.ok) { $("#grid").innerHTML = `<div class="empty">cannot read this folder (${r.status})</div>`; return; }
   const data = await r.json();
@@ -246,22 +271,118 @@ function applyFilter() {
   render();
 }
 
+const escAttr = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------- inline playback ----------
+   A folder of clips is the normal case, so playing must not cost a viewer round-trip:
+   every audio/video card gets a play button that swaps its thumbnail for a real player,
+   right there in the grid. One player at a time — a grid of ten cards must never turn into
+   ten overlapping tracks. */
+let inline = null;      // {path, el} — the element outlives a re-render (filtering, sorting)
+let wantPlay = false;   // set by a click; consumed once the element is in the DOM
+
+function inlinePlayer(path, kind) {
+  if (inline && inline.path === path && inline.el) return inline.el;
+  if (inline && inline.el) { try { inline.el.pause(); } catch (e) {} }
+  const el = document.createElement(kind === "video" ? "video" : "audio");
+  el.src = "/raw/" + enc(path);
+  el.controls = true;
+  el.preload = "metadata";
+  el.autoplay = false;          // the click is the gesture; nothing starts by itself
+  if (kind === "video") el.playsInline = true;
+  el.addEventListener("ended", () => { inline = null; render(); });
+  inline = { path, el };
+  return el;
+}
+
+function stopInline() {
+  if (!inline) return;
+  if (inline.el) { try { inline.el.pause(); } catch (e) {} }
+  inline = null;
+}
+
+function mountPlayer(card, e, el) {
+  const thumb = card.querySelector(".thumb");
+  const media = card.querySelector(".media");
+  if (!thumb || !media) return;
+  thumb.classList.add("playing");
+  media.innerHTML = e.kind === "audio" ? GLYPH.audio : "";
+  media.appendChild(el);
+  const acts = card.querySelector(".acts");
+  if (acts && !acts.querySelector('[data-act="stop"]')) {
+    const b = document.createElement("button");
+    b.className = "act stop";
+    b.dataset.act = "stop";
+    b.textContent = "✕";
+    b.title = "stop and close the player";
+    b.onclick = ev => { ev.stopPropagation(); stopInline(); render(); };
+    acts.appendChild(b);
+  }
+}
+
+function toggleCardPlay(card, e) {
+  if (!e) return;
+  if (inline && inline.path === e.path) { stopInline(); render(); return; }
+  stopInline();
+  inline = { path: e.path, el: null };
+  wantPlay = true;
+  render();                      // render attaches the player and consumes wantPlay
+}
+
 function render() {
   const g = $("#grid");
   g.className = "grid" + (state.view === "list" ? " list" : "");
-  if (!state.filtered.length) { g.innerHTML = `<div class="empty">nothing here</div>`; return; }
+  if (!state.filtered.length) { g.innerHTML = `<div class="empty">nothing here</div>`; stopInline(); return; }
   g.innerHTML = state.filtered.map((e, i) => {
     const thumb = e.kind === "image"
       ? `<img loading="lazy" src="/raw/${enc(e.path)}" alt="">`
       : GLYPH[e.kind] || GLYPH.other;
     const sub = e.is_dir ? "folder" : `${fmtSize(e.size)} · ${fmtDate(e.mod)}`;
     const badge = (e.kind === "image" || e.is_dir) ? "" : `<span class="badge">${e.ext || e.kind}</span>`;
-    return `<button class="card" data-i="${i}">
-      <div class="thumb">${thumb}${badge}</div>
-      <div class="meta"><div class="name" title="${e.name}">${e.name}</div><div class="sub">${sub}</div></div>
-    </button>`;
+    const playable = e.kind === "audio" || e.kind === "video";
+    const play = playable
+      ? `<button class="playbtn" data-act="play" title="play here" aria-label="play ${escAttr(e.name)}"><span>▶</span></button>`
+      : "";
+    const acts = e.is_dir ? "" : `<div class="acts">
+        <a class="act" data-act="page" href="/view/${enc(e.path)}" target="_blank" rel="noopener"
+           title="open on a page of its own — this is the link to share" aria-label="open page">⤢</a>
+        <a class="act" data-act="dl" href="/raw/${enc(e.path)}?download=1" download
+           title="download" aria-label="download">⤓</a>
+      </div>`;
+    return `<div class="card" data-i="${i}" role="button" tabindex="0">
+      <div class="thumb"><div class="media">${thumb}</div>${badge}${play}${acts}</div>
+      <div class="meta"><div class="name" title="${escAttr(e.name)}">${escAttr(e.name)}</div><div class="sub">${sub}</div></div>
+    </div>`;
   }).join("");
-  g.querySelectorAll(".card").forEach(c => c.onclick = () => activate(+c.dataset.i));
+
+  g.querySelectorAll(".card").forEach(c => {
+    c.onclick = ev => {
+      // actions and a live player handle their own clicks; the card opens the viewer
+      if (ev.target.closest("[data-act]") || ev.target.closest("audio,video")) return;
+      activate(+c.dataset.i);
+    };
+    c.onkeydown = ev => {
+      if (ev.key !== "Enter" || ev.target.closest("[data-act]")) return;
+      activate(+c.dataset.i);
+    };
+  });
+  g.querySelectorAll('[data-act="play"]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const card = b.closest(".card");
+    toggleCardPlay(card, state.filtered[+card.dataset.i]);
+  });
+
+  // put a running player back where it was: filtering or sorting must not kill playback
+  if (inline) {
+    const i = state.filtered.findIndex(x => x.path === inline.path);
+    const card = i >= 0 ? g.querySelector(`.card[data-i="${i}"]`) : null;
+    if (card) {
+      mountPlayer(card, state.filtered[i], inlinePlayer(inline.path, state.filtered[i].kind));
+      if (wantPlay) { wantPlay = false; inline.el.play().catch(() => {}); }
+    } else {
+      stopInline();               // filtered out of view: silence it rather than play unseen
+    }
+  }
 }
 
 function activate(i) {
@@ -272,14 +393,15 @@ function activate(i) {
 function go(dir, push = true) { state.open = null; setHash(dir, null, push); load(dir).then(() => window.scrollTo(0, 0)); }
 
 /* ---------- viewer ---------- */
-const ov = $("#ov"), ovbody = $("#ovbody"), ovtitle = $("#ovtitle"), ovdl = $("#ovdl");
+const ov = $("#ov"), ovbody = $("#ovbody"), ovtitle = $("#ovtitle"), ovdl = $("#ovdl"), ovpage = $("#ovpage");
 
 function openViewer(i) {
   const e = state.filtered[i]; if (!e) return;
   state.index = i; state.open = e.path;
   setHash(state.dir, e.name);
   ov.classList.add("on");
-  ovdl.href = "/raw/" + enc(e.path);
+  ovdl.href = "/raw/" + enc(e.path) + "?download=1";
+  ovpage.href = "/view/" + enc(e.path);
   ovtitle.innerHTML = `${e.name}<small>${fmtSize(e.size)} · ${fmtDate(e.mod)}</small>`;
   const media = state.filtered.filter(x => !x.is_dir);
   const pos = media.findIndex(x => x.path === e.path);

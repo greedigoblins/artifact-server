@@ -20,8 +20,9 @@ Read `writable` from `/api/health`. If it is false, stop — every write returns
 | request | result |
 |---|---|
 | `GET /api/list?path=<dir>` | JSON `{path, parent, root, entries[], counts{}}`. Each entry: `name, path, is_dir, size, mod, kind, mime` |
-| `GET /raw/<path>` | the file, `inline`, correct `Content-Type`, supports `Range` so audio/video seek properly |
-| `GET /` | the HTML browser (drag files onto it to upload) |
+| `GET /raw/<path>` | the file, `inline`, correct `Content-Type`, supports `Range` so audio/video seek properly. Add `?download=1` to force a download instead of inline display |
+| `GET /view/<path>` | standalone HTML page for one file — player, download, link back to its folder. The link to hand to a person |
+| `GET /` | the HTML browser: cards play audio/video inline, and each file offers share (`/view/…`) and download |
 
 `path` is slash-separated and relative to the root; empty string (or `/`) is the top.
 `kind` is one of `dir image audio video text doc other`. `mod` is unix seconds.

@@ -22,9 +22,16 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
   and only pressing play begins it. A track that *you* played through to its end continues
   to the next one in the folder.
 - Text, JSON, logs and scripts open in a pre block instead of downloading.
-- Everything is `download`-able; the URL of the current folder and open file is in the
-  address bar (`#/project/thing?open=narration.mp3`), so you can paste a link into
-  a note and come back to the exact frame.
+- **Play straight from the grid.** Every audio and video card has a play button: it swaps the
+  thumbnail for a real player and starts on your tap, with no viewer round-trip. Only one
+  player runs at a time, and it survives filter/sort changes (the same element is reattached,
+  not restarted). A folder of 23 clips is 23 taps, not 23 page opens.
+- **Share or download any file.** Each card carries `⤢` — a standalone page (`/view/<path>`)
+  with one player, a download button and a link back to its folder; that URL is the thing to
+  send someone. And `⤓` downloads the file (`/raw/<path>?download=1`).
+- Everything else is `download`-able too; the URL of the current folder and open file is in
+  the address bar (`#/project/thing?open=narration.mp3`), so you can paste a link
+  into a note and come back to the exact frame.
 - The back button — or the phone's back gesture — goes **up one folder** instead of leaving
   the page: one press closes an open player, the next goes up a level, and only at the top
   does the browser actually leave. It follows the folder you are in, so it does not matter
@@ -83,7 +90,8 @@ boot without a logged-in session. Enable it if your account does not have it yet
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
 | `GET /docs` | the full contract as markdown — hand this URL to another agent |
 | `GET /api/docs` | the same contract as JSON (endpoints, status codes, path rules, examples) |
-| `GET /raw/<rel>` | the file, `Accept-Ranges`, `inline`, correct `Content-Type` |
+| `GET /raw/<rel>` | the file, `Accept-Ranges`, `inline`, correct `Content-Type`; `?download=1` forces a download |
+| `GET /view/<rel>` | standalone HTML page for one file: player, download, link back to its folder |
 
 Paths are normalised and confined to the root; `..` and absolute paths are rejected before
 touching the filesystem. Uploads take `onconflict=fail|overwrite|rename` (default `fail`),
