@@ -61,6 +61,9 @@
   .thumb.playing .media .glyph{position:absolute; opacity:.14; transform:scale(1.8)}
   .thumb.playing .media audio{position:relative; z-index:1; width:calc(100% - 14px); margin-bottom:8px; align-self:end}
   .thumb.playing .media video{width:100%; height:100%; object-fit:contain; background:#000}
+  .thumb.playing.vid{aspect-ratio:auto}
+  .thumb.playing.vid .media{position:relative; inset:auto; width:100%; height:auto}
+  .thumb.playing.vid .media video{width:100%; height:auto; max-height:min(60vh,480px); display:block}
   .playbtn{position:absolute; inset:0; z-index:2; border:0; background:transparent; cursor:pointer;
     display:grid; place-items:center; padding:0}
   .playbtn span{
@@ -97,23 +100,37 @@
     display:none; grid-template-rows:auto 1fr auto; padding:0;
   }
   .overlay.on{display:grid}
-  .ov-head{display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line)}
-  .ov-title{font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1}
+  .ov-head{display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap}
+  /* min-width:0 is what lets a flex title actually shrink; without it the row overflows on a
+     phone, the layout viewport widens, and the whole overlay zooms out */
+  .ov-title{font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 1 60%; min-width:0}
   .ov-title small{color:var(--muted); display:block; font-size:11.5px; font-weight:400}
-  .ov-body{display:grid; place-items:center; overflow:auto; padding:14px; min-height:0}
-  .ov-body img{max-width:100%; max-height:calc(100vh - 190px); border-radius:6px; box-shadow:0 20px 60px rgba(0,0,0,.6)}
-  .ov-body video{max-width:100%; max-height:calc(100vh - 190px); border-radius:6px; background:#000}
-  .ov-foot{display:flex; gap:10px; align-items:center; justify-content:center; padding:12px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px}
+  /* flex + margin:auto instead of place-items:center: a centered grid item that overflows is
+     clipped at the top and cannot be scrolled to, which is exactly how a portrait video lost
+     its controls. Sizing is against the body's own height (100%), not 100vh, so browser
+     chrome on a phone cannot push the player's controls below the fold. */
+  .ov-body{display:flex; align-items:flex-start; justify-content:center; gap:14px;
+    overflow:auto; padding:14px; min-height:0}
+  .ov-body img{max-width:100%; max-height:calc(100vh - 190px); max-height:100%;
+    margin:auto; border-radius:6px; box-shadow:0 20px 60px rgba(0,0,0,.6)}
+  .ov-body video{max-width:100%; max-height:calc(100vh - 190px); max-height:100%;
+    margin:auto; border-radius:6px; background:#000; object-fit:contain}
+  .ov-foot{display:flex; gap:10px; align-items:center; justify-content:center; padding:12px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; flex-wrap:wrap}
+  @media (max-width: 540px){
+    /* give the name its own row instead of squeezing it against three buttons */
+    .ov-head{gap:8px 10px}
+    .ov-title{flex:1 1 100%}
+  }
   .ov-foot button, .ov-head button{
     background:var(--panel); border:1px solid var(--line); color:var(--ink); border-radius:8px;
     padding:7px 12px; cursor:pointer; font-size:13px; text-decoration:none;
   }
   .ov-foot button:hover,.ov-head button:hover{border-color:var(--accent-dim)}
   .ov-foot .spacer{flex:1}
-  .audio-wrap{display:grid; gap:22px; justify-items:center; padding:24px}
+  .audio-wrap{display:grid; gap:22px; justify-items:center; padding:24px; margin:auto}
   .audio-wrap .art{width:190px;height:190px;border-radius:12px;border:1px solid var(--line);display:grid;place-items:center;background:var(--panel)}
   .audio-wrap audio{width:min(70vw,520px)}
-  .textbox{width:min(90vw,1000px); max-height:calc(100vh - 200px); overflow:auto; background:var(--panel);
+  .textbox{width:min(90vw,1000px); max-height:calc(100vh - 200px); margin:auto; overflow:auto; background:var(--panel);
     border:1px solid var(--line); border-radius:8px; padding:18px 20px; white-space:pre-wrap; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
   .hint{color:var(--muted); font-size:11.5px; margin:14px 2px 0}
   /* upload */
@@ -291,6 +308,14 @@ function inlinePlayer(path, kind) {
   el.autoplay = false;          // the click is the gesture; nothing starts by itself
   if (kind === "video") el.playsInline = true;
   el.addEventListener("ended", () => { inline = null; render(); });
+  // the card is still the default 16:10 box until metadata arrives; if the clip is portrait
+  // the card grows then, so re-check that its controls did not end up below the fold
+  el.addEventListener("loadedmetadata", () => {
+    const card = el.closest(".card");
+    if (!card) return;
+    const r = card.getBoundingClientRect();
+    if (r.bottom > innerHeight || r.top < 0) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
   inline = { path, el };
   return el;
 }
@@ -306,6 +331,7 @@ function mountPlayer(card, e, el) {
   const media = card.querySelector(".media");
   if (!thumb || !media) return;
   thumb.classList.add("playing");
+  if (e.kind === "video") thumb.classList.add("vid");
   media.innerHTML = e.kind === "audio" ? GLYPH.audio : "";
   media.appendChild(el);
   const acts = card.querySelector(".acts");
@@ -327,6 +353,10 @@ function toggleCardPlay(card, e) {
   inline = { path: e.path, el: null };
   wantPlay = true;
   render();                      // render attaches the player and consumes wantPlay
+  // a portrait clip makes the card much taller, so bring it back into view
+  const i = state.filtered.findIndex(x => x.path === e.path);
+  const grown = i >= 0 ? document.querySelector(`.card[data-i="${i}"]`) : null;
+  if (grown) grown.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 function render() {
