@@ -80,6 +80,25 @@
   }
   .act:hover,.act:focus-visible{border-color:var(--accent); color:var(--accent); outline:none}
   .act.stop:hover{border-color:#c46b6b; color:#e08b8b}
+  .act.del:hover,.act.del:focus-visible{border-color:#c46b6b; color:#e08b8b}
+  /* confirmation dialog — deleting is permanent, so it gets a deliberate second step */
+  .confirm{position:fixed; inset:0; z-index:95; display:none; place-items:center; padding:18px;
+    background:rgba(6,7,9,.74); backdrop-filter:blur(4px)}
+  .confirm.on{display:grid}
+  .confirm-box{width:min(100%,430px); background:var(--panel); border:1px solid var(--line);
+    border-radius:12px; padding:18px; box-shadow:0 24px 70px rgba(0,0,0,.6)}
+  .confirm-title{font-size:15px; font-weight:600; margin-bottom:9px}
+  .confirm-name{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--accent);
+    word-break:break-all; background:var(--panel-2); border:1px solid var(--line); border-radius:7px;
+    padding:7px 9px; margin-bottom:10px}
+  .confirm-note{color:var(--muted); font-size:12.5px; margin-bottom:16px}
+  .confirm-actions{display:flex; gap:10px; justify-content:flex-end}
+  .confirm-actions button{background:var(--panel-2); border:1px solid var(--line); color:var(--ink);
+    border-radius:8px; padding:9px 15px; font:inherit; font-size:13.5px; cursor:pointer}
+  .confirm-actions button:hover{border-color:var(--accent-dim)}
+  .confirm-actions button.danger{background:#3a1d1d; border-color:#6e3a3a; color:#f0b4b4}
+  .confirm-actions button.danger:hover{border-color:#c46b6b; color:#ffd0d0}
+  .confirm-actions button[disabled]{opacity:.6; cursor:progress}
   .glyph{width:38px; height:38px; opacity:.8}
   .badge{
     position:absolute; right:8px; bottom:8px; font-size:10.5px; letter-spacing:.6px; text-transform:uppercase;
@@ -187,6 +206,18 @@
   </div>
 </div>
 
+<div class="confirm" id="confirm">
+  <div class="confirm-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-title" id="confirm-title">Delete?</div>
+    <div class="confirm-name" id="confirm-name"></div>
+    <div class="confirm-note" id="confirm-note"></div>
+    <div class="confirm-actions">
+      <button id="confirm-cancel">cancel</button>
+      <button id="confirm-yes" class="danger">delete</button>
+    </div>
+  </div>
+</div>
+
 <div class="drop" id="drop"><span>drop to upload into <b id="dropdir">root</b></span></div>
 <div id="toast"><div id="toastmsg"></div><div class="bar" id="toastbar"></div></div>
 
@@ -254,6 +285,7 @@ function crumbs(dir) {
 
 async function load(dir) {
   stopInline();                      // a detached media element would keep playing
+  closeConfirm();                    // never leave a delete prompt pointing at another folder
   const r = await fetch("/api/list?path=" + encodeURIComponent(dir));
   if (!r.ok) { $("#grid").innerHTML = `<div class="empty">cannot read this folder (${r.status})</div>`; return; }
   const data = await r.json();
@@ -288,6 +320,7 @@ function applyFilter() {
   render();
 }
 
+const TRASH = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 4.5h4M6.5 7l.9 12.5h9.2L17.5 7M10 11v5M14 11v5"/></svg>';
 const escAttr = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /* ---------- inline playback ----------
@@ -373,11 +406,16 @@ function render() {
     const play = playable
       ? `<button class="playbtn" data-act="play" title="play here" aria-label="play ${escAttr(e.name)}"><span>▶</span></button>`
       : "";
-    const acts = e.is_dir ? "" : `<div class="acts">
+    const del = `<button class="act del" data-act="del" aria-label="delete"
+        title="delete${e.is_dir ? " folder and everything inside" : " this file"}">${TRASH}</button>`;
+    const acts = e.is_dir
+      ? `<div class="acts">${del}</div>`
+      : `<div class="acts">
         <a class="act" data-act="page" href="/view/${enc(e.path)}" target="_blank" rel="noopener"
            title="open on a page of its own — this is the link to share" aria-label="open page">⤢</a>
         <a class="act" data-act="dl" href="/raw/${enc(e.path)}?download=1" download
            title="download" aria-label="download">⤓</a>
+        ${del}
       </div>`;
     return `<div class="card" data-i="${i}" role="button" tabindex="0">
       <div class="thumb"><div class="media">${thumb}</div>${badge}${play}${acts}</div>
@@ -400,6 +438,11 @@ function render() {
     ev.stopPropagation();
     const card = b.closest(".card");
     toggleCardPlay(card, state.filtered[+card.dataset.i]);
+  });
+  g.querySelectorAll('[data-act="del"]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const card = b.closest(".card");
+    askDelete(state.filtered[+card.dataset.i]);
   });
 
   // put a running player back where it was: filtering or sorting must not kill playback
@@ -489,6 +532,10 @@ ov.addEventListener("click", e => { if (e.target === ov || e.target === ovbody) 
 
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (confirmEl.classList.contains("on")) {
+    if (e.key === "Escape") closeConfirm();
+    return;                       // the dialog owns the keyboard while it is open
+  }
   if (e.key === "Escape") { if (ov.classList.contains("on")) closeViewer(); else $("#q").blur(); return; }
   if (typing) return;
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); return; }
@@ -578,6 +625,51 @@ window.addEventListener("drop", e => {
   e.preventDefault(); dragDepth = 0; dropEl.classList.remove("on");
   doUpload(e.dataTransfer.files);
 });
+
+/* ---------- delete ---------- */
+const confirmEl = $("#confirm"), confirmYes = $("#confirm-yes"), confirmCancel = $("#confirm-cancel");
+let pendingDelete = null;
+
+function askDelete(e) {
+  if (!e) return;
+  pendingDelete = e;
+  $("#confirm-title").textContent = e.is_dir ? "Delete this folder?" : "Delete this file?";
+  $("#confirm-name").textContent = e.path;
+  $("#confirm-note").textContent = e.is_dir
+    ? "Everything inside it goes too. There is no undo."
+    : `${fmtSize(e.size)} · ${fmtDate(e.mod)} · there is no undo.`;
+  confirmEl.classList.add("on");
+  confirmCancel.focus();
+}
+
+function closeConfirm() {
+  confirmEl.classList.remove("on");
+  pendingDelete = null;
+}
+
+confirmCancel.onclick = closeConfirm;
+confirmEl.onclick = ev => { if (ev.target === confirmEl) closeConfirm(); };
+
+confirmYes.onclick = async () => {
+  const target = pendingDelete;
+  if (!target) return;
+  confirmYes.disabled = true;
+  try {
+    // confirm=1 keeps a stray request from deleting anything; folders also need recursive=1
+    const url = "/api/delete?confirm=1&path=" + encodeURIComponent(target.path)
+      + (target.is_dir ? "&recursive=1" : "");
+    const r = await fetch(url, { method: "DELETE" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { showToast("delete failed: " + (body.error || "HTTP " + r.status), 9000); return; }
+    closeConfirm();
+    showToast("deleted " + target.name, 3500);
+    await load(state.dir);
+  } catch (err) {
+    showToast("delete failed: " + err.message, 9000);
+  } finally {
+    confirmYes.disabled = false;
+  }
+};
 
 /* ---------- chrome ---------- */
 $("#q").oninput = applyFilter;

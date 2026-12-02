@@ -706,6 +706,69 @@ func apiMkdir(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"created": rel})
 }
 
+// apiDelete removes a file, or a folder with recursive=1. Two locks, because there is no auth
+// and no undo: the method must be DELETE (not a link a browser can follow) and confirm must be
+// present (not something a stray script sends by accident).
+func apiDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeErr(w, errors.New("use DELETE"), http.StatusMethodNotAllowed)
+		return
+	}
+	if readOnly {
+		writeErr(w, errors.New("deletes are disabled: server is running with -read-only"), http.StatusForbidden)
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("confirm") {
+		writeErr(w, errors.New("confirmation required: repeat the request with confirm=1"), http.StatusBadRequest)
+		return
+	}
+	rel, ok := cleanRel(q.Get("path"))
+	if !ok || rel == "" {
+		writeErr(w, errors.New("path required: DELETE /api/delete?path=<rel>&confirm=1"), http.StatusBadRequest)
+		return
+	}
+	if err := validateRel(rel); err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	abs, err := absFor(rel)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
+		return
+	}
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, fmt.Errorf("%s does not exist", rel), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err, statusFor(err))
+		return
+	}
+	kind := "file"
+	if st.IsDir() {
+		kind = "folder"
+		if !q.Has("recursive") {
+			writeErr(w, fmt.Errorf("%s is a folder; repeat with recursive=1 to remove it and everything inside", rel), http.StatusConflict)
+			return
+		}
+		if err := os.RemoveAll(abs); err != nil {
+			writeErr(w, err, statusFor(err))
+			return
+		}
+	} else if err := os.Remove(abs); err != nil {
+		writeErr(w, err, statusFor(err))
+		return
+	}
+	log.Printf("delete %s (%s, %d bytes)", rel, kind, st.Size())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": rel,
+		"type":    kind,
+		"size":    st.Size(),
+	})
+}
+
 // ---------- docs ----------
 
 func baseURL(r *http.Request) string {
@@ -747,6 +810,7 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 			{"method": "PUT", "path": "/api/upload?path=<dir>&name=<file>", "description": "same, for clients that cannot put slashes in the URL"},
 			{"method": "POST", "path": "/api/upload?path=<dir>", "description": "multipart/form-data upload; every file part is stored under its own filename", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
 			{"method": "POST", "path": "/api/mkdir?path=<dir>", "description": "create a folder (and parents); idempotent"},
+			{"method": "DELETE", "path": "/api/delete?path=<rel>&confirm=1", "description": "delete a file permanently. Folders need recursive=1. The confirm parameter is mandatory so a stray request cannot delete anything", "query": map[string]string{"confirm": "required, any value", "recursive": "required when path is a folder"}},
 			{"method": "GET", "path": "/api/docs", "description": "this JSON"},
 			{"method": "GET", "path": "/docs", "description": "the same contract as markdown for humans and LLM prompt context"},
 		},
@@ -831,6 +895,7 @@ func main() {
 	mux.HandleFunc("/api/upload", apiUpload)
 	mux.HandleFunc("/api/upload/", apiUpload)
 	mux.HandleFunc("/api/mkdir", apiMkdir)
+	mux.HandleFunc("/api/delete", apiDelete)
 	mux.HandleFunc("/api/docs", apiDocs)
 	mux.HandleFunc("/docs", docsMarkdown)
 	mux.HandleFunc("/raw/", serveRaw)

@@ -22,6 +22,7 @@ Read `writable` from `/api/health`. If it is false, stop — every write returns
 | `GET /api/list?path=<dir>` | JSON `{path, parent, root, entries[], counts{}}`. Each entry: `name, path, is_dir, size, mod, kind, mime` |
 | `GET /raw/<path>` | the file, `inline`, correct `Content-Type`, supports `Range` so audio/video seek properly. Add `?download=1` to force a download instead of inline display |
 | `GET /view/<path>` | standalone HTML page for one file — player, download, link back to its folder. The link to hand to a person |
+| `DELETE /api/delete?path=<rel>&confirm=1` | delete a file (folders need `recursive=1`). Permanent |
 | `GET /` | the HTML browser: cards play audio/video inline, and each file offers share (`/view/…`) and download |
 
 `path` is slash-separated and relative to the root; empty string (or `/`) is the top.
@@ -74,6 +75,17 @@ curl -X POST '{{BASE}}/api/mkdir?path=new-project/thing'
 
 Uploads create parents anyway; `mkdir` exists to stage an empty folder first. Idempotent.
 
+## Deleting
+
+```bash
+curl -X DELETE '{{BASE}}/api/delete?path=stills/v1/old.png&confirm=1'
+curl -X DELETE '{{BASE}}/api/delete?path=stills/v1&confirm=1&recursive=1'
+```
+
+Permanent, no trash, no undo. Three gates so a stray request cannot do it: the method must be
+`DELETE`, `confirm` must be present, and a folder additionally needs `recursive=1` (without it
+you get 409). Answer: `{"deleted":"<path>","type":"file|folder","size":123}`.
+
 ## Rules that will bite you
 
 - Send the file itself with `PUT`. `POST /api/upload` expects `multipart/form-data` and
@@ -86,6 +98,7 @@ Uploads create parents anyway; `mkdir` exists to stage an empty folder first. Id
 - New folders are `0755`, files are `0644`.
 - One request is capped by the upload limit above; send large sets as several requests.
 - Wrong method → 405. Bad path → 400. Existing destination with `fail` → 409. Too big → 413.
+- A delete without `confirm` → 400, a folder without `recursive` → 409. There is no undo.
 
 ## Verify what you stored
 

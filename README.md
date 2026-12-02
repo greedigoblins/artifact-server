@@ -88,6 +88,7 @@ boot without a logged-in session. Enable it if your account does not have it yet
 | `PUT /api/upload/<rel>` | store a raw request body at that path → `{path, size, sha256, replaced}` |
 | `POST /api/upload?path=<dir>` | multipart upload, one file per part → `{path, uploaded[], errors[]}` |
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
+| `DELETE /api/delete?path=<rel>&confirm=1` | delete a file permanently; folders need `recursive=1` |
 | `GET /docs` | the full contract as markdown — hand this URL to another agent |
 | `GET /api/docs` | the same contract as JSON (endpoints, status codes, path rules, examples) |
 | `GET /raw/<rel>` | the file, `Accept-Ranges`, `inline`, correct `Content-Type`; `?download=1` forces a download |
