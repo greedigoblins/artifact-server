@@ -27,7 +27,9 @@ Read `writable` from `/api/health`. If it is false, stop — every write returns
 | `PUT /api/upload/<dir>/<name>` | store a raw request body at that path — see Writing |
 | `POST /api/upload?path=<dir>` | multipart upload, one file per part |
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
-| `POST /api/rename?path=<rel>&to=<rel>` | rename or move a file or folder; never overwrites |
+| `POST /api/rename?path=<rel>&to=<rel>` | rename in place — `to` may be a bare name or a path; never overwrites |
+| `POST /api/move?path=<rel>&to=<rel>` | move a file or folder; same `to` rules as rename |
+| `POST /api/copy?path=<rel>&to=<rel>` | copy a file, or a whole folder tree; same `to` rules |
 | `DELETE /api/delete?path=<rel>&confirm=1` | delete a file (folders need `recursive=1`). Permanent |
 | `GET /` | the HTML browser: cards play audio/video inline, and each file offers share (`/view/…`) and download |
 
@@ -81,17 +83,31 @@ curl -X POST '{{BASE}}/api/mkdir?path=new-project/thing'
 
 Uploads create parents anyway; `mkdir` exists to stage an empty folder first. Idempotent.
 
-## Renaming and moving
+## Renaming, moving and copying
 
 ```bash
-curl -X POST '{{BASE}}/api/rename?path=stills/v1/old.png&to=stills/v1/final.png'
-curl -X POST '{{BASE}}/api/rename?path=stills/v1/final.png&to=stills/archive/final.png'
+curl -X POST '{{BASE}}/api/rename?path=stills/v1/old.png&to=final.png'          # rename in place
+curl -X POST '{{BASE}}/api/move?path=stills/v1/final.png&to=archive/final.png'
+curl -X POST '{{BASE}}/api/copy?path=stills/v1/final.png&to=stills/v2/final.png'
+curl -X POST '{{BASE}}/api/copy?path=stills/v1&to=stills/v1-backup'             # whole tree
+curl -X POST '{{BASE}}/api/move?path=stills/v1&to=stills/v2&onconflict=rename'
 ```
 
-`to` is a name in the same folder or a full relative path, so the same call moves. Answer:
-`{"from":"…","to":"…","type":"file|folder"}`. It refuses to overwrite (409) — `os.Rename`
-would silently replace the target and there is no undo — and the destination folder must
-already exist (409 otherwise), which is the one place this differs from upload.
+All three take the same `to`: a bare name means "in the folder it is already in", anything with
+a slash is a path, so the destination folder decides where it lands. Answer:
+`{"from":"…","to":"…","type":"file|folder","size":123}` — use the returned `to`, which differs
+from what you sent when `onconflict=rename` had to dodge a name clash.
+
+Rename and move are `os.Rename`: atomic, same filesystem, and there is no separate move
+endpoint to learn — `/api/move` just says so out loud. Copy is byte-for-byte: it writes through
+a hidden temp file and renames into place, keeps permission bits, and a failure removes what it
+made rather than leaving a half-tree in the listing. A folder copy is capped by the upload
+limit, so copying something huge fails with 413 instead of filling the disk — copy it in pieces.
+
+Nothing is ever overwritten: an existing destination is 409 unless you pass
+`onconflict=rename`, in which case the incoming item lands as `name-1.ext`. A folder cannot be
+moved or copied inside itself (400), and the destination folder must already exist (409) —
+which is the one place this differs from upload.
 
 ## Deleting
 
@@ -117,7 +133,9 @@ you get 409). Answer: `{"deleted":"<path>","type":"file|folder","size":123}`.
 - One request is capped by the upload limit above; send large sets as several requests.
 - Wrong method → 405. Bad path → 400. Existing destination with `fail` → 409. Too big → 413.
 - A delete without `confirm` → 400, a folder without `recursive` → 409. There is no undo.
-- A rename onto something that exists → 409; into a folder that does not exist → 409.
+- A rename/move/copy onto something that exists → 409 (or `onconflict=rename` to keep both);
+  into a folder that does not exist → 409.
+- Moving a folder into itself or below itself → 400. Copying a tree past the size limit → 413.
 
 ## Verify what you stored
 

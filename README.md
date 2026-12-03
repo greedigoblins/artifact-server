@@ -46,10 +46,16 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
   for a folder it warns that everything inside goes too. Scripts use
   `DELETE /api/delete?path=<rel>&confirm=1` (folders add `recursive=1`). Permanent, no trash,
   no undo.
-- Rename from the browser: the pencil button on any card opens a prompt with the current name
-  and the stem preselected, so the extension is not lost by accident. Scripts use
-  `POST /api/rename?path=<rel>&to=<rel>`, which also moves (`to` may be a path) but never
-  overwrites — a destination that exists is a 409.
+- Rename, move and copy from the browser: each card's `⋯` menu offers all three. Rename opens a
+  prompt with the current name and the stem preselected, so the extension is not lost by
+  accident; move and copy open a folder picker you can click through, starting where the item
+  lives, with the button dead when the choice is impossible (moving a folder into itself, or
+  into the folder it is already in). Nothing is ever overwritten — a clash lands as `name-1.ext`
+  and the toast says where it went.
+- The same operations from a script: `POST /api/rename`, `/api/move`, `/api/copy`, all taking
+  `path` and `to` (`to` may be a bare name or a path), all answering
+  `{from, to, type, size}`. Copy is byte-for-byte and capped by the upload limit; a failed copy
+  leaves nothing behind.
 - `onconflict=fail` is the default for uploads: an existing artifact is never replaced unless
   the caller explicitly asks for `onconflict=overwrite`.
 
@@ -96,7 +102,9 @@ boot without a logged-in session. Enable it if your account does not have it yet
 | `PUT /api/upload/<rel>` | store a raw request body at that path → `{path, size, sha256, replaced}` |
 | `POST /api/upload?path=<dir>` | multipart upload, one file per part → `{path, uploaded[], errors[]}` |
 | `POST /api/mkdir?path=<dir>` | create a folder (and parents); idempotent |
-| `POST /api/rename?path=<rel>&to=<rel>` | rename or move a file/folder → `{from, to, type}`; never overwrites |
+| `POST /api/rename?path=<rel>&to=<rel>` | rename in place → `{from, to, type, size}`; never overwrites |
+| `POST /api/move?path=<rel>&to=<rel>` | move a file/folder; same `to` rules as rename |
+| `POST /api/copy?path=<rel>&to=<rel>` | copy a file or a whole folder tree |
 | `DELETE /api/delete?path=<rel>&confirm=1` | delete a file permanently; folders need `recursive=1` |
 | `GET /docs` | the full contract as markdown — hand this URL to another agent |
 | `GET /api/docs` | the same contract as JSON (endpoints, status codes, path rules, examples) |

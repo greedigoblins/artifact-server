@@ -769,77 +769,215 @@ func apiDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// apiRename renames a file or folder, and — because the destination may be a path — moves it.
-// It refuses to overwrite: os.Rename would replace the target silently, and there is no undo.
-func apiRename(w http.ResponseWriter, r *http.Request) {
+// transfer is a validated source -> destination pair: rename, move and copy differ only in the
+// call that finally consumes it.
+type transfer struct {
+	From, To       string
+	FromAbs, ToAbs string
+	Info           fs.FileInfo
+}
+
+// prepareTransfer validates both sides and the destination's parent, so the three callers
+// cannot disagree about what a given failure means.
+func prepareTransfer(fromRel, toRel string, mode conflictMode) (*transfer, int, error) {
+	if fromRel == "" || toRel == "" {
+		return nil, http.StatusBadRequest, errors.New("path and to are required")
+	}
+	if fromRel == toRel {
+		return nil, http.StatusBadRequest, errors.New("source and destination are the same path")
+	}
+	if err := validateRel(fromRel); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	if err := validateRel(toRel); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	fromAbs, err := absFor(fromRel)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	toAbs, err := absFor(toRel)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	st, err := os.Lstat(fromAbs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, http.StatusNotFound, fmt.Errorf("%s does not exist", fromRel)
+		}
+		return nil, statusFor(err), err
+	}
+	if _, err := os.Lstat(toAbs); err == nil {
+		if mode != conflictRename {
+			return nil, http.StatusConflict, fmt.Errorf("%s already exists; pass onconflict=rename to keep both, or pick another name", toRel)
+		}
+		if toRel, err = uniqueRel(toRel); err != nil {
+			return nil, http.StatusConflict, err
+		}
+		if toAbs, err = absFor(toRel); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+	}
+	if st.IsDir() && strings.HasPrefix(toAbs, fromAbs+string(os.PathSeparator)) {
+		return nil, http.StatusBadRequest, errors.New("cannot move a folder inside itself")
+	}
+	if dst, err := os.Stat(filepath.Dir(toAbs)); err != nil || !dst.IsDir() {
+		return nil, http.StatusConflict, fmt.Errorf("destination folder %s does not exist", path.Dir(toRel))
+	}
+	return &transfer{From: fromRel, To: toRel, FromAbs: fromAbs, ToAbs: toAbs, Info: st}, 0, nil
+}
+
+// coerceToPath fills in a bare name so `to=narration.mp3` means "in the same folder".
+func coerceToPath(fromRel, toRel string) string {
+	if toRel != "" && !strings.Contains(toRel, "/") {
+		if dir := path.Dir(fromRel); dir != "." {
+			return dir + "/" + toRel
+		}
+	}
+	return toRel
+}
+
+// transferEndpoint is rename/move/copy: same validation, same response, one different call.
+func transferEndpoint(w http.ResponseWriter, r *http.Request, verb string, apply func(*transfer) error) {
 	if r.Method != http.MethodPost {
 		writeErr(w, errors.New("use POST"), http.StatusMethodNotAllowed)
 		return
 	}
 	if readOnly {
-		writeErr(w, errors.New("renames are disabled: server is running with -read-only"), http.StatusForbidden)
+		writeErr(w, fmt.Errorf("%ss are disabled: server is running with -read-only", verb), http.StatusForbidden)
+		return
+	}
+	mode, err := modeFrom(r)
+	if err != nil {
+		writeErr(w, err, http.StatusBadRequest)
 		return
 	}
 	q := r.URL.Query()
 	from, okFrom := cleanRel(q.Get("path"))
-	to, okTo := cleanRel(q.Get("to"))
-	if !okFrom || !okTo || from == "" || to == "" {
-		writeErr(w, errors.New("path and to are required: POST /api/rename?path=<rel>&to=<rel>"), http.StatusBadRequest)
+	to, okTo := cleanRel(coerceToPath(from, q.Get("to")))
+	if !okFrom || !okTo {
+		writeErr(w, errors.New("path and to are required: POST /api/"+verb+"?path=<rel>&to=<rel>"), http.StatusBadRequest)
 		return
 	}
-	if from == to {
-		writeErr(w, errors.New("source and destination are the same path"), http.StatusBadRequest)
-		return
-	}
-	if err := validateRel(from); err != nil {
-		writeErr(w, err, http.StatusBadRequest)
-		return
-	}
-	if err := validateRel(to); err != nil {
-		writeErr(w, err, http.StatusBadRequest)
-		return
-	}
-	fromAbs, err := absFor(from)
+	t, code, err := prepareTransfer(from, to, mode)
 	if err != nil {
-		writeErr(w, err, http.StatusBadRequest)
+		writeErr(w, err, code)
 		return
 	}
-	toAbs, err := absFor(to)
-	if err != nil {
-		writeErr(w, err, http.StatusBadRequest)
-		return
-	}
-	st, err := os.Lstat(fromAbs)
-	if err != nil {
-		if os.IsNotExist(err) {
-			writeErr(w, fmt.Errorf("%s does not exist", from), http.StatusNotFound)
-			return
-		}
-		writeErr(w, err, statusFor(err))
-		return
-	}
-	if _, err := os.Lstat(toAbs); err == nil {
-		writeErr(w, fmt.Errorf("%s already exists; delete it first or pick another name", to), http.StatusConflict)
-		return
-	}
-	if st.IsDir() && strings.HasPrefix(toAbs, fromAbs+string(os.PathSeparator)) {
-		writeErr(w, errors.New("cannot move a folder inside itself"), http.StatusBadRequest)
-		return
-	}
-	if dst, err := os.Stat(filepath.Dir(toAbs)); err != nil || !dst.IsDir() {
-		writeErr(w, fmt.Errorf("destination folder %s does not exist", path.Dir(to)), http.StatusConflict)
-		return
-	}
-	if err := os.Rename(fromAbs, toAbs); err != nil {
+	if err := apply(t); err != nil {
 		writeErr(w, err, statusFor(err))
 		return
 	}
 	kind := "file"
-	if st.IsDir() {
+	if t.Info.IsDir() {
 		kind = "folder"
 	}
-	log.Printf("rename %s -> %s", from, to)
-	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "type": kind})
+	log.Printf("%s %s -> %s", verb, t.From, t.To)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": t.From,
+		"to":   t.To,
+		"type": kind,
+		"size": t.Info.Size(),
+	})
+}
+
+func apiRename(w http.ResponseWriter, r *http.Request) {
+	transferEndpoint(w, r, "rename", func(t *transfer) error { return os.Rename(t.FromAbs, t.ToAbs) })
+}
+
+// apiMove is rename across folders: the same os.Rename, made explicit so a caller does not have
+// to know that rename takes a path.
+func apiMove(w http.ResponseWriter, r *http.Request) {
+	transferEndpoint(w, r, "move", func(t *transfer) error { return os.Rename(t.FromAbs, t.ToAbs) })
+}
+
+func apiCopy(w http.ResponseWriter, r *http.Request) {
+	transferEndpoint(w, r, "copy", func(t *transfer) error {
+		_, err := copyTree(t.FromAbs, t.ToAbs, t.Info)
+		return err
+	})
+}
+
+// copyTree copies a file, or a whole folder. A half-finished copy is removed rather than left
+// in the listing, and the total is held to -max-upload so a folder copy cannot quietly fill the
+// disk.
+func copyTree(src, dst string, st fs.FileInfo) (int64, error) {
+	if !st.IsDir() {
+		return copyFile(src, dst, st)
+	}
+	var total int64
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if maxUpload > 0 && total+info.Size() > maxUpload {
+			return fmt.Errorf("copy is larger than the %s limit; copy the folder in pieces", humanBytes(maxUpload))
+		}
+		n, err := copyFile(p, target, info)
+		total += n
+		return err
+	})
+	if err != nil {
+		os.RemoveAll(dst) // nothing half-written may survive a failure
+		return 0, err
+	}
+	return total, nil
+}
+
+// copyFile writes through a hidden temp file and renames it into place, keeping the source's
+// permission bits so a copy of an executable stays executable.
+func copyFile(src, dst string, st fs.FileInfo) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	drop := func(err error) (int64, error) {
+		tmp.Close()
+		os.Remove(tmpName)
+		return 0, err
+	}
+	n, err := io.Copy(tmp, in)
+	if err != nil {
+		return drop(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return drop(err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return 0, err
+	}
+	perm := st.Mode().Perm()
+	if perm == 0 {
+		perm = 0o644
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		os.Remove(tmpName)
+		return 0, err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		os.Remove(tmpName)
+		return 0, err
+	}
+	return n, nil
 }
 
 // ---------- docs ----------
@@ -883,7 +1021,9 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 			{"method": "PUT", "path": "/api/upload?path=<dir>&name=<file>", "description": "same, for clients that cannot put slashes in the URL"},
 			{"method": "POST", "path": "/api/upload?path=<dir>", "description": "multipart/form-data upload; every file part is stored under its own filename", "query": map[string]string{"onconflict": "fail (default) | overwrite | rename"}},
 			{"method": "POST", "path": "/api/mkdir?path=<dir>", "description": "create a folder (and parents); idempotent"},
-			{"method": "POST", "path": "/api/rename?path=<rel>&to=<rel>", "description": "rename or move a file or folder. Refuses to overwrite an existing destination (409); the destination folder must exist"},
+			{"method": "POST", "path": "/api/rename?path=<rel>&to=<rel>", "description": "rename in place; `to` may be a bare name or a path. Refuses to overwrite (409) unless onconflict=rename; the destination folder must exist", "query": map[string]string{"onconflict": "fail (default) | rename"}},
+			{"method": "POST", "path": "/api/move?path=<rel>&to=<rel>", "description": "move a file or folder (atomic rename). Same rules and answer as /api/rename", "query": map[string]string{"onconflict": "fail (default) | rename"}},
+			{"method": "POST", "path": "/api/copy?path=<rel>&to=<rel>", "description": "copy a file, or a whole folder tree. Byte-for-byte, keeps permission bits, removes a partial copy on failure, capped by max_upload_bytes (413)", "query": map[string]string{"onconflict": "fail (default) | rename"}},
 			{"method": "DELETE", "path": "/api/delete?path=<rel>&confirm=1", "description": "delete a file permanently. Folders need recursive=1. The confirm parameter is mandatory so a stray request cannot delete anything", "query": map[string]string{"confirm": "required, any value", "recursive": "required when path is a folder"}},
 			{"method": "GET", "path": "/api/docs", "description": "this JSON"},
 			{"method": "GET", "path": "/docs", "description": "the same contract as markdown for humans and LLM prompt context"},
@@ -896,7 +1036,7 @@ func apiDocs(w http.ResponseWriter, r *http.Request) {
 		"status_codes": map[string]string{
 			"200": "deleted, or renamed",
 			"201": "stored (or folder created)",
-			"400": "bad path, bad onconflict, missing confirm, or a body that is not multipart",
+			"400": "bad path, bad onconflict, missing confirm, moving a folder inside itself, or a body that is not multipart",
 			"403": "writes disabled (-read-only)",
 			"404": "delete: nothing at that path",
 			"405": "wrong method for the endpoint",
@@ -922,7 +1062,7 @@ func docsMarkdown(w http.ResponseWriter, r *http.Request) {
 	if maxUpload > 0 {
 		limit = fmt.Sprintf("%s (%d bytes) per request", humanBytes(maxUpload), maxUpload)
 	}
-	state := "uploads, mkdir, rename and delete are enabled"
+	state := "uploads, mkdir, rename, move, copy and delete are enabled"
 	if readOnly {
 		state = "the server runs with -read-only: every write returns 403"
 	}
@@ -973,6 +1113,8 @@ func main() {
 	mux.HandleFunc("/api/upload/", apiUpload)
 	mux.HandleFunc("/api/mkdir", apiMkdir)
 	mux.HandleFunc("/api/rename", apiRename)
+	mux.HandleFunc("/api/move", apiMove)
+	mux.HandleFunc("/api/copy", apiCopy)
 	mux.HandleFunc("/api/delete", apiDelete)
 	mux.HandleFunc("/api/docs", apiDocs)
 	mux.HandleFunc("/docs", docsMarkdown)
