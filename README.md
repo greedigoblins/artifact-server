@@ -74,23 +74,93 @@ rather than being tied to one pipeline.
 
 ## Install (per user, no root)
 
+### From a release package (no Go toolchain needed)
+
 ```bash
-./install.sh                 # builds with /usr/local/go, installs to ~/.local/bin, enables the unit
-ARTIFACT_ROOT=~/artifacts ./install.sh
+base=https://github.com/greedigoblins/artifact-server/releases/latest/download
+curl -LO "$base/artifact-server_1.1.0_linux_amd64.tar.gz"
+curl -LO "$base/artifact-server_1.1.0_linux_amd64.tar.gz.sha256"
+sha256sum -c artifact-server_1.1.0_linux_amd64.tar.gz.sha256
+tar -xzf artifact-server_1.1.0_linux_amd64.tar.gz
+cd artifact-server_1.1.0_linux_amd64
+./install.sh                 # installs the prebuilt binary + unit, enables and starts it
 ```
 
-Or by hand:
+`install.sh` picks the binary next to it when there is one, so a tarball needs no Go. Override
+the defaults with environment variables:
+
+```bash
+ARTIFACT_ROOT=~/artifacts ARTIFACT_ADDR=0.0.0.0:8089 ./install.sh
+ARTIFACT_READ_ONLY=1 ./install.sh          # browse-only: every write returns 403
+```
+
+### From a checkout
+
+```bash
+./install.sh                 # builds with /usr/local/go (or $GO), installs to ~/.local/bin, enables the unit
+```
+
+### Or by hand
 
 ```bash
 go build -trimpath -ldflags "-s -w" -o ~/.local/bin/artifact-server .
 mkdir -p ~/.config/systemd/user
-cp packaging/artifact-server.service ~/.config/systemd/user/
+sed -e "s|@ROOT@|$HOME/artifacts|g" -e "s|@ADDR@|0.0.0.0:8089|g" \
+    -e "s|@BIN@|$HOME/.local/bin/artifact-server|g" -e "s|@FLAGS@||g" \
+    packaging/artifact-server.service > ~/.config/systemd/user/artifact-server.service
 systemctl --user daemon-reload
 systemctl --user enable --now artifact-server
 ```
 
-`loginctl show-user "$USER" -p Linger` must say `Linger=yes` for the service to start at
-boot without a logged-in session. Enable it if your account does not have it yet.
+`packaging/artifact-server.service` is the unit, with four placeholders: `@ROOT@`, `@ADDR@`,
+`@BIN@` and `@FLAGS@` (`-read-only`, or empty). It is a **user** unit, not a system one, because
+no root is involved; `Linger=yes` is what makes it start at boot without a login:
+
+```bash
+loginctl show-user "$USER" -p Linger        # Linger=yes
+loginctl enable-linger "$USER"              # if it says no
+```
+
+The unit sandboxes the process: `ProtectSystem=strict` makes the whole filesystem read-only and
+`ReadWritePaths=@ROOT@` re-opens exactly the store, so a bug in the upload path cannot write
+anywhere else. `NoNewPrivileges` and `PrivateTmp` are on too.
+
+```bash
+systemctl --user status artifact-server
+journalctl --user -u artifact-server -n 50 --no-pager
+systemctl --user restart artifact-server
+```
+
+## Releases and packages
+
+`.github/workflows/release.yml` builds Linux-only packages and attaches them to a GitHub
+release. Push a tag:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+For each of `amd64`, `arm64` and `armv7` it builds a static binary (`CGO_ENABLED=0`,
+`-trimpath -ldflags "-s -w -X main.version=<tag>"`), compresses it with **UPX** (`upx --best`,
+~9.4 MB → ~3.3 MB, about 35 % of the original), smoke-tests the packed binary on amd64 (health,
+version string, upload, read-back), and ships:
+
+```
+artifact-server_<version>_linux_<arch>.tar.gz
+artifact-server_<version>_linux_<arch>.tar.gz.sha256
+SHA256SUMS
+```
+
+Each tarball holds `artifact-server`, `artifact-server.service`, `install.sh`, `README.md` and
+`docs.md` — enough to install on a machine with no Go toolchain.
+
+Running the workflow by hand (**Actions → release → Run workflow**) produces the same packages
+as build artifacts without cutting a release, and takes an optional version input.
+
+Two things to know about UPX: a packed binary is still a normal static ELF and runs unchanged
+(verified by the workflow's own smoke test), but `upx -d` is needed before `gdb`/`strace` work
+properly, and some antivirus heuristics dislike packed executables. If the release build matters
+more than the download size, delete the `Compress with UPX` step.
 
 ## HTTP API
 

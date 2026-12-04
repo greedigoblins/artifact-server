@@ -1,0 +1,160 @@
+name: release
+
+# Linux-only release build: one static binary per architecture, UPX-packed, tarred with the
+# systemd unit and docs, checksummed, and attached to the GitHub release for a tag push.
+#
+#   git tag v1.1.0 && git push origin v1.1.0
+#
+# or run it by hand from the Actions tab (workflow_dispatch) to get the packages as build
+# artifacts without cutting a release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version stamped into the binary (default: the tag, or 0.0.0-dev)"
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  UPX_VERSION: "5.3.1"
+
+jobs:
+  build:
+    name: linux/${{ matrix.asset }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            asset: amd64
+          - goarch: arm64
+            asset: arm64
+          - goarch: arm
+            goarm: "7"
+            asset: armv7
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Resolve version
+        id: v
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.version }}" ]; then
+            v="${{ inputs.version }}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            v="${GITHUB_REF_NAME}"
+          else
+            v="0.0.0-dev"
+          fi
+          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"      # static: no libc to negotiate with on someone else's distro
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+        run: |
+          set -euo pipefail
+          go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.version=${{ steps.v.outputs.version }}" \
+            -o dist/artifact-server .
+
+      - name: Install UPX
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/upx.tar.xz \
+            "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz"
+          tar -xJf /tmp/upx.tar.xz -C /tmp
+          sudo install -m755 "/tmp/upx-${UPX_VERSION}-amd64_linux/upx" /usr/local/bin/upx
+          upx --version | head -1
+
+      - name: Compress with UPX
+        run: |
+          set -euo pipefail
+          before=$(stat -c %s dist/artifact-server)
+          upx --best --quiet dist/artifact-server
+          after=$(stat -c %s dist/artifact-server)
+          echo "upx: ${before} -> ${after} bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Runs against the packed binary, not the plain one: UPX failing to produce a working
+      # executable is the failure this step exists to catch.
+      - name: Smoke test
+        if: matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          ./dist/artifact-server -root "$RUNNER_TEMP/store" -addr 127.0.0.1:18099 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            curl -sf http://127.0.0.1:18099/api/health -o health.json && break
+            sleep 0.2
+          done
+          cat health.json
+          grep -q "\"version\":\"${{ steps.v.outputs.version }}\"" health.json
+          printf 'smoke\n' > "$RUNNER_TEMP/smoke.txt"
+          curl -sf -T "$RUNNER_TEMP/smoke.txt" http://127.0.0.1:18099/api/upload/smoke/smoke.txt
+          curl -sf http://127.0.0.1:18099/raw/smoke/smoke.txt | grep -q smoke
+          kill $pid
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="artifact-server_${{ steps.v.outputs.version }}_linux_${{ matrix.asset }}"
+          mkdir -p "pkg/$name"
+          install -m755 dist/artifact-server "pkg/$name/artifact-server"
+          install -m644 packaging/artifact-server.service "pkg/$name/"
+          install -m644 README.md docs.md "pkg/$name/"
+          install -m755 install.sh "pkg/$name/"
+          tar --owner=0 --group=0 --numeric-owner -C pkg -czf "dist/$name.tar.gz" "$name"
+          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+          ls -l "dist/$name.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.asset }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: publish
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" assets/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes

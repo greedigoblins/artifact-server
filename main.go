@@ -45,7 +45,9 @@ import (
 //go:embed view.html
 var webFS embed.FS
 
-const version = "1.1.0"
+// version is stamped at build time (-ldflags "-X main.version=…"), so a release binary reports
+// the tag it came from rather than whatever was hardcoded here.
+var version = "1.1.0-dev"
 
 var (
 	rootDir   string
