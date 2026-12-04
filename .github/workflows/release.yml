@@ -39,7 +39,24 @@ jobs:
             goarm: "7"
             asset: armv7
     steps:
-      - uses: actions/checkout@v4
+      # Not actions/checkout: it fetches github.sha, and this repository is SHA-256, where
+      # upload-pack does not advertise allow-*-sha1-in-want, so "git fetch origin <sha>"
+      # fails with "couldn't find remote ref <sha>". Cloning by ref adopts the server's hash
+      # format and needs nothing special.
+      # Not actions/checkout: it fetches github.sha, and this repository is SHA-256, where
+      # upload-pack does not advertise allow-*-sha1-in-want, so "git fetch origin <sha>" fails
+      # with "couldn't find remote ref <sha>". Cloning by ref adopts the server's hash format
+      # and needs nothing special. Auth goes in a header, built at run time, so no credential
+      # shaped string lives in this file.
+      - name: Checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf '%s:%s' "x-access-token" "$GH_TOKEN" | base64 -w0)
+          git -c "http.extraheader=Authorization: Basic ${auth}" clone --depth 1 \
+            --branch "${GITHUB_REF_NAME}" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" .
 
       - uses: actions/setup-go@v5
         with:
