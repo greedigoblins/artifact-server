@@ -30,9 +30,15 @@ if [ -x "./artifact-server" ]; then
   echo "installing prebuilt ./artifact-server"
   install -m755 ./artifact-server "$BIN"
 else
-  GO="${GO:-/usr/local/go/bin/go}"
-  [ -x "$GO" ] || GO="$(command -v go || true)"
-  [ -n "$GO" ] || { echo "no go toolchain and no prebuilt binary: set GO=/path/to/go, or use a release tarball" >&2; exit 1; }
+  # $GO, then PATH, then a rootless install in $HOME/opt/go
+  GO="${GO:-}"
+  for cand in "$GO" "$(command -v go || true)" "$HOME/opt/go/bin/go"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then GO="$cand"; break; fi
+  done
+  [ -n "$GO" ] && [ -x "$GO" ] || {
+    echo "no go toolchain and no prebuilt binary: set GO=/path/to/go, or use a release tarball" >&2
+    exit 1
+  }
   echo "building with $("$GO" version)"
   "$GO" build -trimpath -ldflags "-s -w" -o "$BIN" .
 fi

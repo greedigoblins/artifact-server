@@ -45,12 +45,18 @@ artifact-server -root ~/artifacts -addr 0.0.0.0:8089
   for a folder it warns that everything inside goes too. Scripts use
   `DELETE /api/delete?path=<rel>&confirm=1` (folders add `recursive=1`). Permanent: no trash,
   no undo.
-- Rename, move and copy from the browser: each card's `⋯` menu offers all three. Rename opens a
-  prompt with the current name and the stem preselected, so the extension is not lost by
-  accident; move and copy open a folder picker you click through, starting where the item
-  lives, with the button dead when the choice is impossible (a folder into itself, or into the
-  folder it is already in). Nothing is ever overwritten — a clash lands as `name-1.ext` and the
-  toast says where it went.
+- Each card's `⋯` menu: **copy path** (the exact relative path this server knows the item by,
+  ready to paste into `curl` or another agent), plus rename, move and copy. It is a popover
+  anchored to the button, so it works the same in grid and list view. Rename opens a prompt
+  with the current name and the stem preselected, so the extension is not lost by accident;
+  move and copy open a folder picker you click through, starting where the item lives, with the
+  button dead when the choice is impossible (a folder into itself, or into the folder it is
+  already in). Nothing is ever overwritten — a clash lands as `name-1.ext` and the toast says
+  where it went.
+- The open file in the viewer has a **copy path** button next to `open page` and `download`.
+  Copying has to work over plain HTTP, where `navigator.clipboard` is unavailable, so it falls
+  back to a hidden textarea and `execCommand("copy")`; if the browser refuses, the toast shows
+  the path so it can still be selected by hand.
 - The same operations from a script: `POST /api/rename`, `/api/move`, `/api/copy`, all taking
   `path` and `to` (`to` may be a bare name or a path), all answering `{from, to, type, size}`.
   Copy is byte-for-byte and capped by the upload limit; a failed copy leaves nothing behind.

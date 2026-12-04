@@ -107,8 +107,9 @@
   .confirm-input:focus{border-color:var(--accent-dim)}
   /* per-card menu: rename/move/copy live behind one ⋯ so a card does not sprout six icons */
   .act.more{font-size:16px; line-height:0; padding-bottom:7px}
-  .card{position:relative}
-  .menu{position:absolute; top:38px; right:6px; z-index:6; display:grid; gap:1px; min-width:158px;
+  /* Fixed and parented by <body>: inside .card it was clipped by the card's overflow:hidden
+     (invisible in list mode) and pinned to the card's corner instead of the ⋯ button. */
+  .menu{position:fixed; z-index:92; display:grid; gap:1px; min-width:176px;
     background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:4px;
     box-shadow:0 16px 44px rgba(0,0,0,.6)}
   .menu[hidden]{display:none}
@@ -224,6 +225,7 @@
 <div class="overlay" id="ov">
   <div class="ov-head">
     <div class="ov-title" id="ovtitle"></div>
+    <button id="ovcopy" title="copy the path this server knows this file by">copy path</button>
     <a class="dl" id="ovpage" href="#" target="_blank" rel="noopener">open page</a>
     <a class="dl" id="ovdl" href="#" download>download</a>
     <button id="ovclose">close ✕</button>
@@ -276,6 +278,7 @@
 </div>
 
 <div class="drop" id="drop"><span>drop to upload into <b id="dropdir">root</b></span></div>
+<div class="menu" id="menu" hidden></div>
 <div id="toast"><div id="toastmsg"></div><div class="bar" id="toastbar"></div></div>
 
 <script>
@@ -381,6 +384,7 @@ function applyFilter() {
 }
 
 const TRASH = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 4.5h4M6.5 7l.9 12.5h9.2L17.5 7M10 11v5M14 11v5"/></svg>';
+const COPY = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg>';
 const PENCIL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4zM14.5 5.5l4 4"/></svg>';
 const escAttr = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -471,11 +475,6 @@ function render() {
         title="delete${e.is_dir ? " folder and everything inside" : " this file"}">${TRASH}</button>`;
     const more = `<button class="act more" data-act="more" aria-label="more actions"
         title="rename, move or copy">⋯</button>`;
-    const menu = `<div class="menu" hidden>
-        <button data-act="rename">${PENCIL} rename</button>
-        <button data-act="move">⇄ move to…</button>
-        <button data-act="copy">⧉ copy to…</button>
-      </div>`;
     const acts = e.is_dir
       ? `<div class="acts">${del}${more}</div>`
       : `<div class="acts">
@@ -487,7 +486,6 @@ function render() {
       </div>`;
     return `<div class="card" data-i="${i}" role="button" tabindex="0">
       <div class="thumb"><div class="media">${thumb}</div>${badge}${play}${acts}</div>
-      ${menu}
       <div class="meta"><div class="name" title="${escAttr(e.name)}">${escAttr(e.name)}</div><div class="sub">${sub}</div></div>
     </div>`;
   }).join("");
@@ -515,19 +513,9 @@ function render() {
   });
   g.querySelectorAll('[data-act="more"]').forEach(b => b.onclick = ev => {
     ev.stopPropagation();
-    const menu = b.closest(".card").querySelector(".menu");
-    const wasOpen = !menu.hidden;
-    closeMenus();
-    menu.hidden = wasOpen;
-  });
-  g.querySelectorAll(".menu [data-act]").forEach(b => b.onclick = ev => {
-    ev.stopPropagation();
     const item = state.filtered[+b.closest(".card").dataset.i];
-    closeMenus();
-    const act = b.dataset.act;
-    if (act === "rename") askRename(item);
-    else if (act === "move") askDest(item, "move");
-    else if (act === "copy") askDest(item, "copy");
+    if (!menuEl.hidden && menuFor === item.path) { closeMenus(); return; }
+    openMenu(b, item);
   });
 
   // put a running player back where it was: filtering or sorting must not kill playback
@@ -560,6 +548,7 @@ function openViewer(i) {
   ov.classList.add("on");
   ovdl.href = "/raw/" + enc(e.path) + "?download=1";
   ovpage.href = "/view/" + enc(e.path);
+  $("#ovcopy").onclick = ev => { ev.stopPropagation(); copyRelativePath(e); };
   ovtitle.innerHTML = `${e.name}<small>${fmtSize(e.size)} · ${fmtDate(e.mod)}</small>`;
   const media = state.filtered.filter(x => !x.is_dir);
   const pos = media.findIndex(x => x.path === e.path);
@@ -616,8 +605,10 @@ $("#ovnext").onclick = () => step(1);
 ov.addEventListener("click", e => { if (e.target === ov || e.target === ovbody) closeViewer(); });
 
 document.addEventListener("click", ev => {
-  if (!ev.target.closest(".menu") && !ev.target.closest('[data-act="more"]')) closeMenus();
+  if (!ev.target.closest("#menu") && !ev.target.closest('[data-act="more"]')) closeMenus();
 });
+addEventListener("scroll", () => { if (menuEl && !menuEl.hidden) closeMenus(); }, { passive: true });
+addEventListener("resize", () => { if (menuEl && !menuEl.hidden) closeMenus(); });
 
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
@@ -633,7 +624,11 @@ document.addEventListener("keydown", e => {
     if (e.key === "Escape") closeConfirm();
     return;                       // the dialog owns the keyboard while it is open
   }
-  if (e.key === "Escape") { if (ov.classList.contains("on")) closeViewer(); else $("#q").blur(); return; }
+  if (e.key === "Escape") {
+    if (!menuEl.hidden) { closeMenus(); return; }
+    if (ov.classList.contains("on")) closeViewer(); else $("#q").blur();
+    return;
+  }
   if (typing) return;
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); return; }
   if (e.key === "g") { toggleView(); return; }
@@ -831,8 +826,78 @@ const destEl = $("#dest"), destList = $("#dest-list"), destCrumbs = $("#dest-cru
       destYes = $("#dest-yes"), destCancel = $("#dest-cancel"), destNote = $("#dest-note");
 let destEntry = null, destMode = "move", destDir = "";
 
+/* ---------- the ⋯ menu: a popover, not a child of the card ----------
+   It is fixed-positioned from the button's rect so nothing can clip it (the card and the
+   thumbnail both use overflow:hidden), and it flips above the button near the bottom edge. */
+const menuEl = $("#menu");
+let menuFor = null;
+
 function closeMenus() {
-  document.querySelectorAll(".menu").forEach(m => { m.hidden = true; });
+  menuEl.hidden = true;
+  menuEl.innerHTML = "";
+  menuFor = null;
+}
+
+function openMenu(btn, item) {
+  menuFor = item.path;
+  const pick = (act, label) => `<button data-menu="${act}">${label}</button>`;
+  menuEl.innerHTML = [
+    pick("copypath", COPY + " copy path"),
+    pick("rename", PENCIL + " rename"),
+    pick("move", "⇄ move to…"),
+    pick("copyto", "⧉ copy to…"),
+  ].join("");
+  menuEl.hidden = false;
+
+  const r = btn.getBoundingClientRect();
+  const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
+  const left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8));
+  let top = r.bottom + 6;
+  if (top + mh > innerHeight - 8) top = Math.max(8, r.top - mh - 6);   // flip above
+  menuEl.style.left = left + "px";
+  menuEl.style.top = top + "px";
+
+  menuEl.querySelectorAll("[data-menu]").forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const act = b.dataset.menu;
+    closeMenus();
+    if (act === "copypath") copyRelativePath(item);
+    else if (act === "rename") askRename(item);
+    else if (act === "move") askDest(item, "move");
+    else if (act === "copyto") askDest(item, "copy");
+  });
+}
+
+// navigator.clipboard needs a secure context and this server is plain HTTP on a tailnet, so
+// the textarea + execCommand path is the one that actually runs there.
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* fall through to the legacy path */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:-1000px;left:-1000px;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function copyRelativePath(item) {
+  if (!item) return;
+  const ok = await copyText(item.path);
+  if (ok) showToast("copied " + item.path, 3000);
+  else showToast("could not copy — the path is " + item.path, 7000);
 }
 
 // What the server would refuse anyway, caught here so the button goes dead before the click.
