@@ -78,11 +78,11 @@ rather than being tied to one pipeline.
 
 ```bash
 base=https://github.com/greedigoblins/artifact-server/releases/latest/download
-curl -LO "$base/artifact-server_1.1.0_linux_amd64.tar.gz"
-curl -LO "$base/artifact-server_1.1.0_linux_amd64.tar.gz.sha256"
-sha256sum -c artifact-server_1.1.0_linux_amd64.tar.gz.sha256
-tar -xzf artifact-server_1.1.0_linux_amd64.tar.gz
-cd artifact-server_1.1.0_linux_amd64
+curl -LO "$base/artifact-server_1.2.0_linux_amd64.tar.gz"
+curl -LO "$base/artifact-server_1.2.0_linux_amd64.tar.gz.sha256"
+sha256sum -c artifact-server_1.2.0_linux_amd64.tar.gz.sha256
+tar -xzf artifact-server_1.2.0_linux_amd64.tar.gz
+cd artifact-server_1.2.0_linux_amd64
 ./install.sh                 # installs the prebuilt binary + unit, enables and starts it
 ```
 
@@ -137,7 +137,7 @@ systemctl --user restart artifact-server
 release. Push a tag:
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0
+git tag v1.2.0 && git push origin v1.2.0
 ```
 
 For each of `amd64`, `arm64` and `armv7` it builds a static binary (`CGO_ENABLED=0`,

@@ -47,7 +47,7 @@ var webFS embed.FS
 
 // version is stamped at build time (-ldflags "-X main.version=…"), so a release binary reports
 // the tag it came from rather than whatever was hardcoded here.
-var version = "1.1.0-dev"
+var version = "1.2.0-dev"
 
 var (
 	rootDir   string
